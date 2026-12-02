@@ -44,6 +44,7 @@ src-tauri/gen/schemas/
 .trae-html-share-packages/
 .screenshots/
 .trae/
+.workbuddy/
 demo/translatewell.exe
 .scratch
 2026-11-20
