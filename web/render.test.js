@@ -481,6 +481,7 @@ describe('board rendering', () => {
     const html = renderBoard({ ...expanded, historyOpen: true, historyItems: [] });
     expect(html).toContain('history__empty');
     expect(html).toContain('还没有翻译历史');
+    expect(html).toContain('Bead · TopUtils 出品');
     expect(html).toContain('data-action="clear-history"');
     expect(html.match(/data-action="apply-history"/g)).toBeNull();
   });
@@ -500,5 +501,15 @@ describe('board rendering', () => {
   it('offers a clear-history entry in the settings section', () => {
     const html = renderBoard({ ...expanded, languagesOpen: true });
     expect(html).toContain('data-action="clear-history"');
+  });
+
+  it('shows the TopUtils brand and site as plain text in the settings about block', () => {
+    const html = renderBoard({ ...expanded, languagesOpen: true });
+    expect(html).toContain('board__about');
+    expect(html).toContain('TopUtils · 顶尖工具');
+    expect(html).toContain('https://toputils.top');
+    // 未配置 shell:allow-open，官网地址必须是纯文本，不能是外链。
+    expect(html).not.toContain('href="https://toputils.top"');
+    expect(html).toContain('<span class="board__about-site">https://toputils.top</span>');
   });
 });

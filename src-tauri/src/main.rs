@@ -4243,7 +4243,7 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
     let mut tray = TrayIconBuilder::with_id("bead-tray")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("Bead · 悬停即译");
+        .tooltip("Bead · 悬停即译 · TopUtils");
     if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
         tray = tray.icon(icon);
     }

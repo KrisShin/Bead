@@ -1,3 +1,10 @@
+<p align="center">
+  <a href="https://toputils.top">
+    <img src="docs/assets/toputils-mark.png" width="20" height="20" alt="TopUtils">
+    <b>TopUtils · 顶尖工具</b>
+  </a>
+</p>
+
 # Bead
 
 **一次输入、多语言并排：改任意一张语言卡，其余语言自动同步——桌面悬浮窗上的多向翻译工具。**
@@ -37,12 +44,8 @@ SHA256SUMS 两边通用）；国内网络走 Gitee 更快。**Gitee 只保留最
   zip 目录形态可直接使用，无需安装。换机、拔副屏或改缩放后胶囊若跑丢，托盘菜单「显示」
   会把它拉回可见区；启动失败或窗口异常会写 `%LOCALAPPDATA%\Bead\startup.log`
   （只含版本、显示器几何与失败阶段，不含选中文本或密钥）。
-- **macOS**：Gatekeeper 拦截未公证应用——右键 App →「打开」，或
-  `xattr -cr /Applications/Bead.app`。
-- **Linux**：需要系统 WebView：`libwebkit2gtk-4.1`（deb 系 `sudo apt install libwebkit2gtk-4.1-dev`
-  仅构建需要，运行时只需 runtime 库）；AppImage 免安装；Arch 用仓库内 PKGBUILD 构建。
-- **Wayland**：窗口定位与置顶受 xdg-shell 协议限制，可能无法贴边吸附——应用会明确提示，
-  这是协议设计而非缺陷。
+- **macOS**：适配中，完成后会在 GitHub Releases 发布。
+- **Linux**：适配中，完成后会在 GitHub Releases 发布。
 
 ## 从源码构建
 
@@ -64,8 +67,30 @@ powershell -File build.ps1 -SkipTests # 跳过测试快速出包
 脚本会在缺少 `node_modules` 时自动执行 `npm ci`（干净 clone 无需先手动装依赖）。
 
 产物：`target/release/bead.exe`（裸 exe，目录形态便携可用）与
-`target/release/bundle/`（NSIS 安装器；macOS/Linux 上对应 dmg/deb/AppImage）。
+`target/release/bundle/`（NSIS 安装器）。macOS/Linux 版适配中。
 
 ## 许可
 
 MIT。见 [LICENSE](LICENSE)。
+
+Copyright (c) 2026 TopUtils
+
+## 关于 TopUtils
+
+Bead 是 [TopUtils · 顶尖工具](https://toputils.top) 工具集的一员。
+
+TopUtils 是 Kris 做产品时坚持的一套标准：简洁、高效、直击需求，让工具回归工具。目前有四个产品：
+
+| 工具 | 是什么 | 平台 | 价格 |
+|---|---|---|---|
+| **Bead** | 悬停即译、五语同步的桌面翻译工具 | Windows（macOS / Linux 适配中） | 免费 · MIT |
+| [StatViewer](https://statviewer.toputils.top) | 轻量实时的 Windows 硬件与性能监视器 | Windows | 免费版 + Pro |
+| [接图 / Stitch](https://screenshot.toputils.top/intro/) | iPhone 截图拼成一张长图，纯本地 | 浏览器 | 免费 · MIT |
+| [闪聚魔盒 / PulseRoom](https://pulseroom.toputils.top/) | 聚会、多人互动的微信小程序工具箱 | 微信小程序 | 免费 |
+
+TopUtils 的取舍是：**工具应该小、快、说清楚自己在做什么**。
+不做账号体系，不做云端同步，不把用户数据当作资产。
+
+- 作者：Kris（https://github.com/KrisShin）
+- 主站：https://toputils.top
+- 反馈：https://github.com/KrisShin/Bead/issues

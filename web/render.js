@@ -139,6 +139,10 @@ export function renderBoard(view) {
     ${renderOcrSettings(view.settings)}
     <button type="button" data-action="clear-history">清空历史</button>
     <button type="button" data-action="check-updates">检查更新</button>
+    <div class="board__about">
+      <span class="board__about-brand">TopUtils · 顶尖工具</span>
+      <span class="board__about-site">https://toputils.top</span>
+    </div>
   </div>`
       : '';
 
@@ -163,7 +167,7 @@ export function renderBoard(view) {
       </button></li>`;
             })
             .join('')}</ul>`
-        : '<p class="history__empty">还没有翻译历史；成功翻译后会自动记在这里。</p>'
+        : '<p class="history__empty">还没有翻译历史；成功翻译后会自动记在这里。</p><p class="history__empty-hint">Bead · TopUtils 出品</p>'
     }
   </div>`
     : '';

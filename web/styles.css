@@ -621,6 +621,19 @@ html, body {
   cursor: pointer;
 }
 
+/* 「关于 TopUtils」：设置面板底部的品牌归属块，官网地址为纯文本（未配置外链权限）。 */
+.board__about {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--bead-border);
+}
+.board__about-brand { font-size: 12px; color: #334155; }
+.board__about-site { font-size: 11px; color: var(--bead-muted); }
+
 /* OCR 引擎区块：整行标签 + 细进度条，与设置面板其余项保持同一套边框和字号。 */
 .board__label { flex-basis: 100%; font-size: 11px; color: var(--bead-muted); }
 .board__actions { display: inline-flex; gap: 6px; }
@@ -778,6 +791,7 @@ html, body {
 .history__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history__meta { color: #64748b; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history__empty { margin: 0; color: #64748b; }
+.history__empty-hint { margin: 0; font-size: 11px; color: var(--bead-muted); }
 
 /* ========== 卡片区 ========== */
 /* 卡片宽度固定 189px + 间距 10px：面板宽度随卡片数增长（Rust board_width 同步计算），
