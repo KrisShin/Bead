@@ -131,7 +131,7 @@ function renderOcrSettings(settings) {
     ${settings.ocr_error ? `<span class="board__hint board__hint--error">${escapeHtml(settings.ocr_error)}</span>` : ''}
     <progress class="board__progress" data-ocr-progress max="${Math.max(settings.ocr_total_size ?? 0, 1)}" value="0"${busy ? '' : ' hidden'}></progress>
     <span class="board__actions">
-      <button type="button" data-action="ocr-install"${!supported || busy || !hasUninstalled ? ' disabled' : ''}>${t('ocr.install_selected')}</button>
+      <button type="button" data-action="ocr-install"${!supported || busy || !hasUninstalled ? ' disabled' : ''}>${settings.ocr_runtime_installed ? t('ocr.install_selected') : t('ocr.install_selected_with_runtime', { size: runtimeSize })}</button>
       <button type="button" data-action="ocr-remove"${installedAny && !busy ? '' : ' disabled'}>${t('ocr.remove_all')}</button>
     </span>`;
 }

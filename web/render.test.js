@@ -193,6 +193,7 @@ describe('board rendering', () => {
     expect(html).toContain('data-action="ocr-remove-pack" data-pack="cjk"');
     expect(html).toContain('data-ocr-pack="latin"');
     expect(html).toContain('中日英繁');
+    expect(html).toContain('15.9 MB');
     expect(html).toContain('运行时与基础模型');
   });
 
@@ -209,6 +210,7 @@ describe('board rendering', () => {
       },
     });
     expect(html).toMatch(/data-ocr-pack="cjk"[^>]*checked/);
+    expect(html).toContain('含运行时');
   });
 
   it('shows the OCR download size and keeps the bundled engine disabled until installed', () => {

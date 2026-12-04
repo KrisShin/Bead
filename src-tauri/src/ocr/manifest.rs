@@ -108,7 +108,10 @@ impl Manifest {
                 continue;
             };
             if let Some(manifest) = Self::parse(&text) {
-                return Some(manifest);
+                // 远端 v1 清单是旧版本遗留；内置 v2 已更新，不能被它降级覆盖。
+                if manifest.schema_version >= 2 {
+                    return Some(manifest);
+                }
             }
         }
         None
