@@ -168,12 +168,6 @@ fn upscale_bgra(
 pub const ENGINE_SYSTEM: &str = "system";
 pub const ENGINE_BUNDLED: &str = "bundled";
 
-/// 当前平台是否有对应的 onnxruntime 资产与剪贴板取图实现。
-/// Linux 的 runtime / 取图还在后续平台适配中，先明确置灰。
-pub fn bundled_supported() -> bool {
-    cfg!(any(windows, target_os = "macos"))
-}
-
 /// 设置页展示的一个语言包状态。
 pub struct PackStatus {
     pub id: String,
@@ -248,6 +242,17 @@ impl Manager {
 
     pub fn runtime_installed(&self) -> bool {
         self.installed_dir().is_some()
+    }
+
+    /// 当前平台在清单里有运行时资产（macOS Intel 目前没有 arm64/x64 双份，
+    /// 会在这里如实返回 false，而不是等下载后加载失败）。
+    pub fn platform_supported(&self) -> bool {
+        !self
+            .manifest
+            .lock()
+            .expect("ocr manifest poisoned")
+            .runtime_files()
+            .is_empty()
     }
 
     /// 至少装了一个语言包才算“内置 OCR 可用”。
@@ -380,6 +385,9 @@ impl Manager {
             return Err("OCR 目录尚未就绪".into());
         }
         let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
+        if manifest.runtime_files().is_empty() {
+            return Err("当前平台没有可用的 OCR 运行时".into());
+        }
         // 已有安装目录时直接补装语言包：运行时 / 共享模型 / 已装包都会按尺寸跳过，
         // 不因为清单版本号变化而重复下载几十 MB。
         let target = self

@@ -1208,7 +1208,7 @@ fn snapshot(state: &AppState) -> StateView {
             autostart_enabled: settings.autostart_enabled,
             ocr_engine: settings.ocr_engine.clone(),
             ocr_effective_engine: effective_ocr_engine(state, &settings),
-            ocr_bundled_supported: ocr::bundled_supported(),
+            ocr_bundled_supported: state.ocr.platform_supported(),
             ocr_installed: state.ocr.installed(),
             ocr_version: state.ocr.version(),
             ocr_total_size: state.ocr.total_size(),
@@ -1236,7 +1236,7 @@ fn snapshot(state: &AppState) -> StateView {
 /// 实际生效的 OCR 引擎：只有「选了内置 + 已安装 + 平台支持」才真正用内置，
 /// 其余情况都会落到系统 OCR，设置页展示的是这个值而不是用户选择。
 fn effective_ocr_engine(state: &AppState, settings: &settings::AppSettings) -> String {
-    if settings.ocr_engine == ocr::ENGINE_BUNDLED && ocr::bundled_supported() && state.ocr.installed() {
+    if settings.ocr_engine == ocr::ENGINE_BUNDLED && state.ocr.platform_supported() && state.ocr.installed() {
         ocr::ENGINE_BUNDLED.into()
     } else {
         ocr::ENGINE_SYSTEM.into()
