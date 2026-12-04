@@ -26,6 +26,10 @@ mod selection_clipboard;
 mod selection_watch;
 #[cfg(windows)]
 mod uia;
+// macOS 快捷键取词：Carbon 全局热键 + Accessibility 读选区 + Cmd+C 兜底。
+// 自动选区图标仍未实现，设置页如实把「图标」能力标为不可用。
+#[cfg(target_os = "macos")]
+mod selection_macos;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -125,6 +129,10 @@ impl Drop for HotkeyHandle {
         self.stop();
     }
 }
+
+/// macOS 的句柄由 selection_macos 提供；AppState 里的槽位两平台共用。
+#[cfg(target_os = "macos")]
+type HotkeyHandle = selection_macos::HotkeyHandle;
 
 #[cfg(windows)]
 const HOTKEY_ID: u32 = 1;
@@ -232,11 +240,40 @@ fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<Hotk
     }
 }
 
+/// macOS 热键：Carbon `RegisterEventHotKey` 只在主线程注册；回调里立刻转后台线程，
+/// 避免 AX 读取与翻译准备阻塞应用事件循环。
+#[cfg(target_os = "macos")]
+fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<HotkeyHandle, String> {
+    let on_press = Arc::new(move || {
+        let app = app.clone();
+        std::thread::spawn(move || handle_hotkey_press(app));
+    });
+    selection_macos::start(&hotkey, on_press)
+}
+
+/// 热键按下后的动作与 Windows 保持一致：剪贴板有图先 OCR，否则取选区。
+#[cfg(target_os = "macos")]
+fn handle_hotkey_press(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let selection_enabled = state
+        .settings
+        .lock()
+        .expect("settings poisoned")
+        .selection_enabled;
+    if clipboard_ocr::clipboard_has_image(&app) {
+        if let Some(text) = recognize_clipboard_text(&app, None) {
+            apply_ocr_text(&app, &text, true);
+        }
+    } else if selection_enabled {
+        capture_and_translate(&app);
+    }
+}
+
 /// 应用热键文本：先停旧线程（反注册旧键），再解析并注册新键。
 ///
 /// 解析失败时保留当前可用热键，只把错误写进状态供设置页提示；
 /// 注册失败（例如 1409 已被占用）同样如实上报，绝不静默。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn apply_hotkey(app: &tauri::AppHandle, spec: &str) -> Option<String> {
     let state = app.state::<AppState>();
     let parsed = match bead_core::parse_hotkey(spec) {
@@ -328,13 +365,72 @@ return;
     let _ = app.emit("state", view);
 }
 
+/// macOS 取词：优先 AX 读取选区（不碰剪贴板），目标控件不暴露 AX 文本时
+/// 才模拟 Cmd+C 并恢复原剪贴板。后续落卡、过滤与焦点移交与 Windows 同一套规则。
+#[cfg(target_os = "macos")]
+fn capture_and_translate(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let mut text = selection_macos::selected_text().unwrap_or_default();
+    if text.trim().is_empty() {
+        let old_clipboard = app.clipboard().read_text().ok();
+        if !selection_macos::copy_selection_via_shortcut() {
+            // 没有辅助功能权限：AX 与模拟按键都会被系统拒绝，直接结束，不留下半个按键。
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        text = app.clipboard().read_text().unwrap_or_default();
+        if let Some(old) = &old_clipboard {
+            let _ = app.clipboard().write_text(old.clone());
+        }
+    }
+    if text.trim().is_empty() {
+        return;
+    }
+    // 锁定/编辑态不冲突：跳过，不覆盖用户正在编辑的内容。
+    match state.hover.lock().expect("hover state poisoned").state() {
+        HoverState::Expanded { locked: true, .. } | HoverState::Expanded { editing: true, .. } => {
+            return;
+        }
+        _ => {}
+    }
+    if let SensitiveVerdict::Skipped(_reason) = SensitiveFilter::classify(&text) {
+        return;
+    }
+    state
+        .hover
+        .lock()
+        .expect("hover state poisoned")
+        .transition(HoverEvent::SelectionCaptured);
+    // 取词完成后才移交焦点：提前激活会丢掉源应用的选区。
+    focus_main_panel(app);
+    let engine = engine_fingerprint(
+        &state.provider_config.lock().expect("provider config poisoned"),
+    );
+    let outcome = {
+        let mut coordinator = state.coordinator.lock().expect("coordinator poisoned");
+        coordinator.accept_clipboard_with_cache(&text, false, &engine)
+    };
+    match outcome {
+        Some(CommitOutcome::Translate(plan)) => {
+            resolve_translation_with_history(app, state.inner(), plan, engine)
+        }
+        Some(CommitOutcome::Cached { .. }) => {
+            state.translation_epoch.fetch_add(1, Ordering::SeqCst);
+            touch_history_for_current(state.inner(), &engine);
+        }
+        None => {}
+    }
+    let view = snapshot(state.inner());
+    let _ = app.emit("state", view);
+}
+
 /// 剪贴板截图 OCR 的落卡入口：识别出的文本直接复用 `accept_clipboard_with_cache`
 /// 的语种检测与落卡规则（识别到池外语言同样不粘贴），不另写一套判断。
 ///
 /// `from_hotkey` 为真时沿用划词路径的「自动展开 + 移交焦点」；
 /// 面板主动打开路径要求仍处于展开态才落卡——OCR 完成前用户若已收起面板，
 /// 结果直接丢弃，不把面板重新弹出来。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
     if text.trim().is_empty() {
         return;
@@ -360,10 +456,11 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
             .expect("hover state poisoned")
             .transition(HoverEvent::SelectionCaptured);
         #[cfg(windows)]
-        {
-            record_focus_return(app, state.inner());
-            focus_main_panel(app);
-        }
+        record_focus_return(app, state.inner());
+        // macOS 没有「还给原应用」的 Win32 句柄，但同样需要把真实焦点交给面板，
+        // 否则面板会在 leave_grace 后按失焦收起。
+        #[cfg(any(windows, target_os = "macos"))]
+        focus_main_panel(app);
     }
     let engine = engine_fingerprint(
         &state.provider_config.lock().expect("provider config poisoned"),
@@ -388,7 +485,7 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
 
 /// 面板主动打开时读不到文本：转到剪贴板截图 OCR。独立线程执行，
 /// 展开动画与 UI 不被识别耗时拖住；任何失败都静默结束。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_panel_ocr(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Some(text) = recognize_clipboard_text(&app, None) else {
@@ -1030,7 +1127,7 @@ struct AppState {
     /// 键盘选区兜底（固定开启，随划词开关启停）：监听线程据此注册键盘设备与事件钩子。
     keyboard_fallback: Arc<AtomicBool>,
     /// 划词热键线程句柄；改键与退出时先反注册旧键再结束线程。
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hotkey: Mutex<Option<HotkeyHandle>>,
     /// 热键注册失败/文本无效的明确提示；设置页据此展示原因（不静默降级）。
     hotkey_error: Mutex<Option<String>>,
@@ -1086,6 +1183,10 @@ struct SettingsView {
     /// 划词图标是否随划词开关生效（Windows 且图标窗口可用）。
     /// 图标显示不再是独立开关：前端只拿它决定是否给出能力提示。
     selection_anchor_supported: bool,
+    /// 快捷键取词是否可用：Windows 与 macOS 已接入；Linux 尚未注册全局热键。
+    selection_hotkey_supported: bool,
+    /// macOS 辅助功能权限是否已授予；其他平台恒为 true（不参与 UI 判断）。
+    selection_accessibility_granted: bool,
     /// 热键注册失败或文本无效的明确原因；为空表示当前热键可用。
     selection_hotkey_error: Option<String>,
     /// 选区链路能力失败（图标窗口 / 监听线程）的提示；为空表示无异常。
@@ -1198,6 +1299,17 @@ fn snapshot(state: &AppState) -> StateView {
             selection_hotkey: settings.selection_hotkey.clone(),
             selection_anchor_supported: cfg!(windows)
                 && state.anchor_ready.load(Ordering::SeqCst),
+            selection_hotkey_supported: cfg!(any(windows, target_os = "macos")),
+            selection_accessibility_granted: {
+                #[cfg(target_os = "macos")]
+                {
+                    selection_macos::is_trusted()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    true
+                }
+            },
             selection_hotkey_error: state
                 .hotkey_error
                 .lock()
@@ -1270,7 +1382,7 @@ impl From<ocr::download::Progress> for OcrProgressView {
 }
 
 /// OCR 统一入口：先试内置引擎，未安装 / 加载失败 / 识别失败都静默回退系统 OCR。
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) -> Option<String> {
     let bitmap = clipboard_ocr::clipboard_bitmap(app)?;
     let state = app.state::<AppState>();
@@ -1299,7 +1411,7 @@ fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) 
 }
 
 /// 其他平台尚未接入剪贴板取图；保持命令可编译，返回空由前端走内联状态。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn recognize_clipboard_text(_app: &tauri::AppHandle, _language_tag: Option<&str>) -> Option<String> {
     None
 }
@@ -2546,7 +2658,7 @@ fn consume(actions: Vec<HoverAction>, app: &tauri::AppHandle, state: &AppState, 
                 let Some(text) = text else {
                     // 剪贴板没有文本时不静默结束：用户可能刚用截图工具把图放进了剪贴板，
                     // 转到系统 OCR 再试一次（只读剪贴板，不截图）。
-                    #[cfg(any(windows, target_os = "macos"))]
+                    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     spawn_panel_ocr(app.clone());
                     continue;
                 };
@@ -3134,10 +3246,10 @@ fn set_settings(
                 .lock()
                 .expect("settings poisoned")
                 .selection_hotkey = spec.clone();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(&app, &spec);
         } else {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(&app, &spec);
         }
     }
@@ -3476,6 +3588,17 @@ fn toggle_selection(
         settings.selection_enabled
     };
     persist(state.inner());
+    #[cfg(target_os = "macos")]
+    {
+        // 打开划词却还没有辅助功能权限：明确引导到系统设置，而不是让热键静默失效。
+        // 只在用户主动开启时弹这一次，启动时不打扰。
+        if enabled && !selection_macos::is_trusted() {
+            let _ = open_external(
+                &app,
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            );
+        }
+    }
     apply_anchor_watcher(&app, cfg!(windows) && enabled);
     snapshot(state.inner())
 }
@@ -3811,6 +3934,17 @@ mod startup_log {
                     .join("Logs")
                     .join("Bead")
                     .join("startup.log");
+            }
+        }
+        // Linux 没有 LOCALAPPDATA；按 XDG 规范落到 state 目录，而不是落到 /tmp
+        // （tmp 清理后启动失败就彻底没有证据了）。
+        #[cfg(target_os = "linux")]
+        {
+            let base = std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state")));
+            if let Some(base) = base {
+                return base.join("Bead").join("startup.log");
             }
         }
         std::env::var_os("LOCALAPPDATA")
@@ -4262,7 +4396,7 @@ fn main() {
                 let settings = state.settings.lock().expect("settings poisoned");
                 settings.selection_hotkey.clone()
             };
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(app.handle(), &hotkey_spec);
             // 选区图标与键盘兜底随划词开关启停：懒创建，不在启动时常驻第二个 WebView。
             #[cfg(windows)]
@@ -4286,7 +4420,12 @@ fn main() {
                 std::thread::spawn(run_update_check);
             }
             // 托盘：显隐胶囊 / 退出（工单 08）。
-            build_tray(app.handle())?;
+            //
+            // 托盘失败不能拖垮整个应用：Linux 上没有 appindicator 时 Tauri 会直接返回错误，
+            // 而胶囊窗口本身仍可操作。失败只记日志，不在 Windows 上改变行为。
+            if let Err(error) = build_tray(app.handle()) {
+                startup_log::line(&format!("tray_failed: {error}"));
+            }
             // Wayland 能力提示：定位/置顶受限是协议限制（立项调研已记录），明确告知不静默。
             #[cfg(target_os = "linux")]
             {

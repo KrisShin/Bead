@@ -13,26 +13,26 @@
 //!   项目已移除全部 notice，缺语种不弹任何提示。
 //! - 识别器优先用户配置语言，失败再退到任一可用识别语言；两者都没有就整次放弃。
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub struct Bitmap {
     pub bgra: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn clipboard_bitmap(_app: &tauri::AppHandle) -> Option<Bitmap> {
     None
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn recognize_bitmap_system(_bitmap: &Bitmap, _language_tag: Option<&str>) -> Option<String> {
     None
 }
 
 /// 剪贴板里是否有可识别的图像格式（只看格式，不解码、不 OCR）。
 /// 热键路径先做这一步，避免每次取词都白跑一次 OCR。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn clipboard_has_image(_app: &tauri::AppHandle) -> bool {
     false
 }
@@ -55,28 +55,28 @@ pub fn clipboard_has_image(_app: &tauri::AppHandle) -> bool {
     imp::clipboard_has_image()
 }
 
-/// macOS 走 Tauri clipboard-manager（内部 arboard）读图；系统 OCR 在 M1 不接入，
-/// 统一返回 None，由设置页置灰并写原因。
-#[cfg(target_os = "macos")]
-pub use mac_imp::Bitmap;
+/// macOS / Linux 走 Tauri clipboard-manager（内部 arboard）读图。系统 OCR 只有
+/// Windows 上接入 WinRT；这两个平台的系统 OCR 返回 None，由设置页置灰并写原因。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use native_imp::Bitmap;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn clipboard_bitmap(app: &tauri::AppHandle) -> Option<Bitmap> {
-    mac_imp::clipboard_bitmap(app)
+    native_imp::clipboard_bitmap(app)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn recognize_bitmap_system(_bitmap: &Bitmap, _language_tag: Option<&str>) -> Option<String> {
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn clipboard_has_image(app: &tauri::AppHandle) -> bool {
-    mac_imp::clipboard_has_image(app)
+    native_imp::clipboard_has_image(app)
 }
 
-#[cfg(target_os = "macos")]
-mod mac_imp {
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod native_imp {
     use tauri::AppHandle;
     use tauri_plugin_clipboard_manager::ClipboardExt;
 

@@ -345,19 +345,47 @@ describe('board rendering', () => {
     const html = renderBoard({
       ...expanded,
       languagesOpen: true,
-      settings: { selection_enabled: true, selection_anchor_supported: true },
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: true,
+        selection_hotkey_supported: true,
+        selection_accessibility_granted: true,
+      },
     });
     expect(html).not.toContain('data-setting="selection_anchor_enabled"');
-    expect(html).toContain('开启后划词即显示翻译图标');
-    expect(html).not.toContain('当前平台不支持划词图标');
+    expect(html).toContain('划词（快捷键触发取词）');
+    expect(html).not.toContain('当前平台暂不支持划词取词');
+    expect(html).not.toMatch(/data-setting="selection_enabled"[^>]*disabled/);
 
+    // Linux：没有全局热键，也没有图标：整个划词开关禁用并说明。
     const unsupported = renderBoard({
       ...expanded,
       languagesOpen: true,
-      settings: { selection_enabled: true, selection_anchor_supported: false },
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: false,
+        selection_hotkey_supported: false,
+      },
     });
     expect(unsupported).toContain('当前平台暂不支持划词取词');
     expect(unsupported).toMatch(/data-setting="selection_enabled"[^>]*disabled/);
+    // 面板头也不给假开关：没有全局热键时按钮同样置灰。
+    expect(unsupported).toMatch(/data-action="selection-toggle"[^>]*disabled/);
+
+    // macOS：快捷键可用、自动图标不可用；权限未授予时额外给出明确指引。
+    const mac = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: false,
+        selection_hotkey_supported: true,
+        selection_accessibility_granted: false,
+      },
+    });
+    expect(mac).not.toMatch(/data-setting="selection_enabled"[^>]*disabled/);
+    expect(mac).toContain('自动选区图标暂不可用');
+    expect(mac).toContain('辅助功能');
   });
 
   it('surfaces a failed selection watcher instead of silently doing nothing', () => {

@@ -182,11 +182,13 @@ export function renderBoard(view) {
     <label>${t('settings.ui_language')} <select data-setting="ui_language">${uiLanguageOption('auto', 'ui.auto')}${uiLanguageOption('zh', 'ui.zh')}${uiLanguageOption('en', 'ui.en')}</select></label>
     <label><input type="checkbox" data-setting="auto_read_clipboard"${view.settings.auto_read_clipboard ? ' checked' : ''} />${t('settings.auto_read_clipboard')}</label>
     <label>${t('settings.hover_prefix')}<input type="number" data-setting="hover_delay_ms" value="${view.settings.hover_delay_ms}" min="50" max="2000" step="50" />${t('settings.hover_suffix')}</label>
-    <label><input type="checkbox" data-setting="selection_enabled"${view.settings.selection_enabled ? ' checked' : ''}${view.settings.selection_anchor_supported === false ? ' disabled' : ''} />${t('settings.selection')}</label>
+    <label><input type="checkbox" data-setting="selection_enabled"${view.settings.selection_enabled ? ' checked' : ''}${view.settings.selection_hotkey_supported === false ? ' disabled' : ''} />${t('settings.selection')}</label>
     <label>${t('settings.hotkey')} <input type="text" data-setting="selection_hotkey" value="${escapeHtml(view.settings.selection_hotkey ?? '')}" spellcheck="false" autocomplete="off" /></label>
     ${view.settings.selection_hotkey_error ? `<span class="board__hint">${escapeHtml(view.settings.selection_hotkey_error)}</span>` : ''}
     ${view.settings.selection_watch_error ? `<span class="board__hint board__hint--error">${escapeHtml(view.settings.selection_watch_error)}</span>` : ''}
-    ${view.settings.selection_anchor_supported === false ? `<span class="board__hint">${t('settings.selection_unsupported')}</span>` : ''}
+    ${view.settings.selection_hotkey_supported === false ? `<span class="board__hint">${t('settings.selection_unsupported')}</span>` : ''}
+    ${view.settings.selection_hotkey_supported !== false && view.settings.selection_anchor_supported === false ? `<span class="board__hint">${t('settings.selection_icon_unsupported')}</span>` : ''}
+    ${view.settings.selection_accessibility_granted === false ? `<span class="board__hint">${t('settings.selection_permission')}</span>` : ''}
     <label><input type="checkbox" data-setting="autostart" ${view.settings.autostart_enabled ? 'checked' : ''} />${t('settings.autostart')}</label>
     <span class="board__hint">${t('settings.speech_privacy')}</span>
     ${renderOcrSettings(view.settings)}
@@ -242,6 +244,8 @@ export function renderBoard(view) {
         ariaLabel: t('head.selection'),
         pressed: Boolean(selectionOn),
         className: 'icon-btn--selection',
+        // 平台没有全局热键时（Linux）不做假开关：按钮置灰，能力说明在设置页。
+        disabled: view.settings?.selection_hotkey_supported === false,
       })}
       ${HeadButton({
         action: 'history',

@@ -29,11 +29,11 @@ export function Capsule() {
 }
 
 /** 面板头按钮（带图标）。pressed 传入时按开关型按钮输出 aria-pressed。 */
-export function HeadButton({ action, iconName, label, title, pressed, ariaLabel, className }) {
+export function HeadButton({ action, iconName, label, title, pressed, ariaLabel, className, disabled }) {
   const classes = className ? `icon-btn ${className}` : 'icon-btn';
   const pressedAttr = pressed === undefined ? '' : ` aria-pressed="${pressed ? 'true' : 'false'}"`;
   const ariaAttr = ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : '';
-  return `<button type="button" class="${classes}" data-action="${action}"${title ? ` title="${title}"` : ''}${ariaAttr}${pressedAttr} data-tooltip="${escapeHtml(label)}">
+  return `<button type="button" class="${classes}" data-action="${action}"${title ? ` title="${title}"` : ''}${ariaAttr}${pressedAttr}${disabled ? ' disabled' : ''} data-tooltip="${escapeHtml(label)}">
     ${icon(iconName, { size: 16, className: 'icon-btn__svg' })}
   </button>`;
 }
