@@ -1205,11 +1205,6 @@ root.addEventListener('click', (event) => {
     case 'open-release':
       send('open_release_page');
       break;
-    case 'open-site':
-      // 链接只负责表达指向；实际用系统浏览器打开，避免 WebView 自己导航。
-      event.preventDefault();
-      send('open_site', { site: button.dataset.site });
-      break;
     case 'save-provider':
       saveProvider();
       break;

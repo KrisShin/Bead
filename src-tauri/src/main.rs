@@ -76,20 +76,6 @@ mod win {
         pub fn IsWindow(hwnd: isize) -> i32;
     }
 
-    // ShellExecuteW 在 shell32，不在默认链接的系统库里；它直接调用系统 shell，
-    // 不创建控制台子进程，链接外部浏览器的首选入口。
-    #[link(name = "shell32")]
-    extern "system" {
-        pub fn ShellExecuteW(
-            hwnd: isize,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show_cmd: i32,
-        ) -> isize;
-    }
-
     pub const WM_HOTKEY: u32 = 0x0312;
     pub const WM_QUIT: u32 = 0x0012;
     pub const MOD_ALT: u32 = 0x0001;
@@ -1372,59 +1358,17 @@ fn run_update_check() {
 
 /// 用系统默认浏览器打开一个固定 URL。只接受调用方写死的白名单地址，
 /// 不接受前端传入的任意字符串，避免把悬浮窗变成任意 URL 跳板。
-fn open_external(url: &str) -> Result<(), String> {
-    let status = match std::env::consts::OS {
-        "windows" => {
-            use std::os::windows::ffi::OsStrExt;
-            // 不走 `cmd /c start`：那会创建控制台子进程（即使加 CREATE_NO_WINDOW 也仍有
-            // 子进程）。ShellExecuteW 直接让系统 shell 打开默认浏览器，无窗口、无子进程。
-            let wide = |value: &str| -> Vec<u16> {
-                std::ffi::OsStr::new(value)
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect()
-            };
-            let operation = wide("open");
-            let file = wide(url);
-            let result = unsafe {
-                win::ShellExecuteW(
-                    0,
-                    operation.as_ptr(),
-                    file.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    1, // SW_SHOWNORMAL
-                )
-            };
-            if result as isize <= 32 {
-                return Err(format!("打开链接失败：ShellExecuteW 返回 {result}"));
-            }
-            return Ok(());
-        }
-        "macos" => std::process::Command::new("open").arg(url).spawn(),
-        _ => std::process::Command::new("xdg-open").arg(url).spawn(),
-    };
-    status
-        .map(|_| ())
+fn open_external(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
         .map_err(|error| format!("打开链接失败：{error}"))
 }
 
 /// 前往下载：只打开浏览器跳 Release 页，绝不下载/替换自身（产品红线）。
 #[tauri::command]
 fn open_release_page(app: tauri::AppHandle) {
-    let _ = open_external("https://github.com/KrisShin/Bead/releases/latest");
-    let _ = app;
-}
-
-/// 设置页底部两个站点入口：`product` = Bead 产品官网，`toputils` = TopUtils 主站。
-#[tauri::command]
-fn open_site(site: String) -> Result<(), String> {
-    let url = match site.as_str() {
-        "product" => "https://bead.toputils.top",
-        "toputils" => "https://toputils.top",
-        _ => return Err("未知站点".into()),
-    };
-    open_external(url)
+    let _ = open_external(&app, "https://github.com/KrisShin/Bead/releases/latest");
 }
 
 /// 朗读一张卡：本地有音色就本机发声；只有缺音色且允许在线兜底时才联网。
@@ -3989,6 +3933,7 @@ fn main() {
         Err(message) => panic!("默认引擎装配失败：{message}"),
     }
     let built = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -4070,7 +4015,6 @@ fn main() {
             apply_history,
             clear_history,
             open_release_page,
-            open_site,
             test_provider,
             list_provider_models,
             speak_card,

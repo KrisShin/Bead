@@ -8,8 +8,9 @@
 - 面板左上角标题改为「Bead · TopUtils」；窗口标题、HTML title 同步。
 - 设置页新增「界面语言」：跟随系统 / 简体中文 / English，默认跟随系统；
   `auto` 由前端按 `navigator.language` 解析，设置写入 `settings.json`。
+- 外部链接改用 `tauri-plugin-opener`：`target="_blank"` 的 http/https 链接由插件交给系统浏览器，移除手写 cmd / ShellExecuteW 路径。
 - 设置页底部改为两个可点击入口：左侧「Bead 官网」打开 `https://bead.toputils.top`，
-  右侧「toputils.top」打开 TopUtils 主站；由 Rust 白名单命令交给系统浏览器，
+  右侧「toputils.top」打开 TopUtils 主站；由 `tauri-plugin-opener` 交给系统浏览器，
   WebView 自身不导航。
 - 应用 identifier 从 `dev.bead.app` 改为 `top.toputils.bead`，消除 Tauri 打包时
   「identifier 以 .app 结尾」警告；旧目录（`dev.bead.app`）存在时继续沿用，

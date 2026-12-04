@@ -193,8 +193,8 @@ export function renderBoard(view) {
     <button type="button" data-action="clear-history">${t('settings.clear_history')}</button>
     <button type="button" data-action="check-updates">${t('settings.check_updates')}</button>
     <div class="board__about">
-      <a class="board__about-brand" href="https://bead.toputils.top" data-action="open-site" data-site="product" target="_blank" rel="noreferrer" title="${t('about.product_title')}">${t('about.product')}</a>
-      <a class="board__about-site" href="https://toputils.top" data-action="open-site" data-site="toputils" target="_blank" rel="noreferrer" title="${t('about.toputils_title')}">toputils.top</a>
+      <a class="board__about-brand" href="https://bead.toputils.top" target="_blank" rel="noreferrer" title="${t('about.product_title')}">${t('about.product')}</a>
+      <a class="board__about-site" href="https://toputils.top" target="_blank" rel="noreferrer" title="${t('about.toputils_title')}">toputils.top</a>
     </div>
   </div>`
       : '';

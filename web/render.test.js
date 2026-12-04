@@ -571,14 +571,13 @@ describe('board rendering', () => {
   it('links the product site and the TopUtils site in the settings about block', () => {
     const html = renderBoard({ ...expanded, languagesOpen: true });
     expect(html).toContain('board__about');
-    // 左：产品官网；右：TopUtils 主站。两者都走 open_site 白名单命令，
-    // 不让 WebView 自己导航，也不接受前端拼任意 URL。
-    expect(html).toContain('data-action="open-site"');
-    expect(html).toContain('data-site="product"');
+    // 左：产品官网；右：TopUtils 主站。由 tauri-plugin-opener 接管
+    // target="_blank" 的点击，WebView 自身不导航。
     expect(html).toContain('href="https://bead.toputils.top"');
     expect(html).toContain('>Bead 官网</a>');
-    expect(html).toContain('data-site="toputils"');
     expect(html).toContain('href="https://toputils.top"');
     expect(html).toContain('>toputils.top</a>');
+    expect(html.match(/target="_blank"/g)).toHaveLength(2);
+    expect(html).not.toContain('data-action="open-site"');
   });
 });
