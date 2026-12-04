@@ -1,10 +1,10 @@
 # Bead — 工单实施现状快照
 
-- **记录时间**：2026-11-05 23:01 (GMT+8)；2026-11-06 凌晨 T01–T10 全部完成并推送（ef1e1d3）；2026-11-06 晚间同步至 `4ac886a` 并回填 MVP 后改动；**2026-11-07 真机验收后收尾：面板几何 / 增删动画、卡片拖拽换序、把手与关闭图标共 4 条功能提交 + 1 条文档提交**
-- **状态**：MVP 已完成；MVP 后的交互重构与缺陷修复（D35–D42）已全部落库并推送 `dev`。当前基线四套件 **158 项全绿**；用户真机复验确认本轮拖拽、把手、关闭按钮与面板增删动画效果良好。**未打 tag**（发布时机归用户）。
-- **当前基线（2026-11-07 本轮复跑）**：vitest 45、shell 20、bead-core 65、bead-providers 28，合计 **158**（上一轮 113）。
-- **恢复指针**：下次会话从「十二 · 未验证 / 风险」开始——多显示器与混合 DPI 的 clamp（仅单测）、补间落窗时机的低性能设备表现、reduced-motion 真机、`release.yml` tag 首跑（归用户）、敏感过滤运行时复验（需剪贴板恢复）、macOS/Linux 运行时（仅 CI 保证可构建）。
-- **说明**：下方「零～十一」是各自时间点的历史快照，当前状态以「十二」为准。
+- **记录时间**：2026-11-05 23:01 (GMT+8)；2026-11-06 凌晨 T01–T10 全部完成并推送（ef1e1d3）；2026-11-06 晚间同步至 `4ac886a` 并回填 MVP 后改动；**2026-11-07 真机验收后收尾：面板几何 / 增删动画、卡片拖拽换序、把手与关闭图标共 4 条功能提交 + 1 条文档提交**；**2026-12-04 0.4.0 预览发布**
+- **状态**：0.4.0 预览版（GitHub prerelease）。Windows 与 macOS 平台层、OCR v2 分包、纯本地朗读已落库并推送 `main`；macOS/Linux 仅由 CI 保证可编译/链接，运行时未实机验证。**当前基线**：`cargo test -p bead` 101 passed / 4 ignored，vitest 82 passed；CI（run 47293285315）四 job 全绿。
+- **当前基线（2026-12-04 本轮复跑）**：`cargo test -p bead` 101 passed / 4 ignored；`npx vitest run` 82 passed；macOS `cargo check` + `cargo build`（链接）通过；Linux `cargo check --all-targets` + `npm test` 通过。
+- **恢复指针**：下一轮从「十五 · 0.4.0 预览发布」开始；首要事项是 macOS 真机反馈（授权、取词、OCR、托盘、窗口手感）与 Linux 实机验证。
+- **说明**：下方「零～十四」是各自时间点的历史快照，当前状态以「十五」为准。
 
 ## 十、MVP 终验记录（2026-11-06 凌晨）
 
@@ -134,6 +134,32 @@
 - `release-windows.yml` 的 0.3.0 首跑要等 tag 后的 Release 事件；流水线在 0.2.0 已收敛为 Windows-only，本轮未改流水线与签名分支。
 - macOS / Linux / Arch 运行时仍只有 CI 保证可构建。
 - `.screenshots/` 已在 `.gitignore`，本地视觉验证产物未入库。
+
+
+## 十五、0.4.0 预览发布（2026-12-04）
+
+**范围**：P0 在线朗读链路 → 纯本地朗读（D53）；OCR 清单 v2 与多语言分包（D54）；macOS M1（D55）与 Intel 运行时（D56）、快捷键取词 M2（D57）；Linux M1（D58）；发布流水线与预览版（D59）。
+
+**已落地**：
+
+1. 朗读只走本机语音包：Windows SAPI、macOS `say`；没有音色的卡片不显示朗读按钮，不再回退在线源。
+2. OCR v2：运行时 / 共享 det+cls / 语言包三层；`cjk`、`zh_en`、`ko`、`latin`、`eslav`、`arabic`、`thai`；资产托管 ModelScope `KrisShin/Bead-OCR`（master `4671834`，四层运行时：Windows / macOS arm64 / macOS x86_64 / Linux x86_64）。
+3. macOS：Accessory + 模板托盘、`say` 朗读、剪贴板取图、Carbon 热键 + AX 取词（Cmd+C 兜底）、辅助功能权限提示；自动图标与系统 OCR 未接入。
+4. Linux：内置 OCR + 剪贴板取图、XDG 日志、托盘失败降级；全局热键 / 朗读未接入。
+5. 发布：新增 `release-macos.yml`（`macos-15` / `macos-15-intel` 各产未签名 dmg + app.zip + `SHA256SUMS-macos-<arch>`）；`sync-gitee` 对 prerelease 跳过。
+
+**验证（真实输出）**：
+
+- 本地：`cargo test -p bead` → 101 passed / 4 ignored；`npx vitest run` → 82 passed；Windows `cargo check --all-targets` ok。
+- ModelScope：`libonnxruntime-x86_64.dylib` 30,819,512 B / `41e7960e…`，`libonnxruntime.so` 29,352,200 B / `fc44112f…`，重新下载复核一致；远端清单 2.1.0 含四层运行时。
+- CI run 47293285315 全绿：bead-core、vitest、Linux `cargo check`、macOS `cargo check` + `cargo build`（链接）/ `npm test`。
+
+**未验证 / 风险**：
+
+- macOS / Linux 只有编译与链接保证，授权流程、取词、OCR、托盘、窗口手感均未实机验证；发布为预览版并在 README/Release Notes 中写明。
+- macOS 包未签名：Gatekeeper 需手动放行，升级后辅助功能授权可能需重新勾选。
+- 首次发布流水线（`release-macos.yml` / prerelease 跳过 Gitee）尚无先例，首跑需观察。
+- 仓库 `.cargo/config.toml` 固定 rsproxy.cn，镜像 504 会让 CI 依赖下载失败（run 47290268418 首次 macOS 失败即此原因，重跑通过）。
 
 
 ## 零、T04–T10 自动执行总计划（恢复锚点）

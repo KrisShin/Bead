@@ -36,24 +36,29 @@
 
 ## 下载与首次运行
 
-所有产物**不做代码签名**——这是刻意的：信任来自开源可审计 + 每个版本附 SHA256SUMS。
+所有产物**不做代码签名**——这是刻意的：信任来自开源可审计 + 每个版本附校验和。
 首次运行请按平台放行：
 
 发布页：[GitHub Releases](https://github.com/KrisShin/Bead/releases) 与
-[Gitee Releases](https://gitee.com/KrisShin/Bead/releases) 同步发布同一批文件（文件名与字节一致，
-SHA256SUMS 两边通用）；国内网络走 Gitee 更快。**Gitee 只保留最新版的安装包**，旧版本页面只留
-更新说明（历史安装包在 GitHub 上，但我们只支持最新版——旧版的 bug 请先升级复现）。
+[Gitee Releases](https://gitee.com/KrisShin/Bead/releases)。正式版两边同步发布同一批文件
+（文件名与字节一致）；**预览版（prerelease）只在 GitHub 发布，Gitee 只保留最新正式版**。
+国内网络走 Gitee 更快。**Gitee 只保留最新版的安装包**，旧版本页面只留更新说明
+（历史安装包在 GitHub 上，但我们只支持最新版——旧版的 bug 请先升级复现）。
+
+校验和文件名：Windows 为 `SHA256SUMS`；macOS 按架构分为
+`SHA256SUMS-macos-arm64` / `SHA256SUMS-macos-x64`。
 
 - **Windows**：SmartScreen 可能提示「已保护你的电脑」——点「更多信息」→「仍要运行」。
   zip 目录形态可直接使用，无需安装。换机、拔副屏或改缩放后胶囊若跑丢，托盘菜单「显示」
   会把它拉回可见区；启动失败或窗口异常会写 `%LOCALAPPDATA%\Bead\startup.log`
   （只含版本、显示器几何与失败阶段，不含选中文本或密钥）。
-- **macOS**：预览适配中（CI 构建，未实机验证）。已接入快捷键取词（Carbon 全局热键 +
-  辅助功能读取选区，需在「系统设置 → 隐私与安全性 → 辅助功能」授权）、剪贴板图片 OCR
-  （Apple Silicon 与 Intel 两套运行时）、本地朗读（`say`）。自动选区图标与系统 OCR 未接入。
+- **macOS**：0.4.0 起提供未签名 `.dmg`（Apple Silicon 与 Intel 各一份）与 `.app.zip`。
+  打开 dmg 把 Bead 拖进「应用程序」；首次运行若被拦截，右键 →「打开」，或到
+  「系统设置 → 隐私与安全性」点「仍要打开」。快捷键取词需要在
+  「隐私与安全性 → 辅助功能」勾选 Bead 并重启应用。**未实机验证**；自动选区图标与系统 OCR 未接入。
   安装包未签名，升级后系统可能要求在辅助功能列表中重新勾选 Bead。
-- **Linux**：预览适配中（CI 构建，未实机验证）。已接入内置 OCR 与剪贴板取图；
-  全局热键/划词与本地朗读未接入，设置页会如实置灰。
+- **Linux**：预览适配中（CI 构建，未实机验证），暂无安装包，需从源码构建。
+  已接入内置 OCR 与剪贴板取图；全局热键/划词与本地朗读未接入，设置页会如实置灰。
 
 ## 从源码构建
 

@@ -1,6 +1,10 @@
 # 更新日志
 
-## 0.4.0 - 未发布
+## 0.4.0 - 2026-12-04（预览）
+
+> 预览版：只发 GitHub prerelease，Gitee 不镜像。Windows 产出 NSIS 安装器；
+> macOS 产出未签名的 `.dmg` / `.app.zip`（Apple Silicon 与 Intel 各一份），
+> 未实机验证。Linux 暂无安装包。
 
 ### 变更
 
