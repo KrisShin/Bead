@@ -28,7 +28,10 @@ jobs:
 
   macos:
     name: cargo test + check (macOS arm64)
-    runs-on: macos-14
+    # macos-14 已从 GitHub 公共仓库的标准 runner 列表下线（首次运行报
+    # “configuration 'macos-14-arm64-us-default' is not supported”，job 未启动）。
+    # 当前 arm64 标准标签是 macos-15 / macos-26 / macos-latest。
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
