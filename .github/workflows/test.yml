@@ -44,6 +44,9 @@ jobs:
       # 只有 macOS runner 能编译 cfg(target_os = "macos") 的平台层；
       # 本机 Windows 无法验证这部分，CI 至少保证能构建。
       - run: cargo check -p bead --all-targets
+      # check 不链接：Carbon / ApplicationServices / CoreGraphics 的 FFI 符号
+      # 只有真正链接时才校验，少写一个框架名要到出包才暴露。
+      - run: cargo build -p bead
       - run: npm test
 
   linux:
