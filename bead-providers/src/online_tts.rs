@@ -7,7 +7,8 @@
 //! 分块上限跟随源：百度 400、Google 200。若百度失败后回退 Google，链会把
 //! 400 字符的块再切成 ≤200 的子块，保证 Google 不拒收。
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use bead_core::speech::append_mp3;
 use bead_core::{chunk_text, Lang, OnlineTts, SpeechError, SpeechManager, SpeechProfile};
@@ -19,6 +20,9 @@ use crate::google_tts::{ByteTransport, GoogleTts, UreqByteTransport};
 pub const BAIDU_TIMEOUT: Duration = Duration::from_secs(8);
 /// Google 连不上时宁可快速失败；有本地音色时根本不会走到这里。
 pub const GOOGLE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// 一个源连续不可达后的冷却时间。Google 在国内网络常见整段不可达，
+/// 冷却期内直接跳过，避免每次点朗读都重新等一遍超时。
+pub const SOURCE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const RETRY_DELAY: Duration = Duration::from_millis(300);
 
 /// 两源都不可用时的错误文案前缀，设置页与轻提示会原样展示。
@@ -28,6 +32,8 @@ const GOOGLE_LABEL: &str = "Google";
 pub struct OnlineTtsChain<B = UreqByteTransport, G = UreqByteTransport> {
     baidu: B,
     google: G,
+    baidu_down_until: Mutex<Option<Instant>>,
+    google_down_until: Mutex<Option<Instant>>,
 }
 
 impl Default for OnlineTtsChain<UreqByteTransport, UreqByteTransport> {
@@ -35,6 +41,8 @@ impl Default for OnlineTtsChain<UreqByteTransport, UreqByteTransport> {
         Self {
             baidu: UreqByteTransport::new(BAIDU_TIMEOUT),
             google: UreqByteTransport::new(GOOGLE_TIMEOUT),
+            baidu_down_until: Mutex::new(None),
+            google_down_until: Mutex::new(None),
         }
     }
 }
@@ -49,7 +57,12 @@ impl OnlineTtsChain {
 impl<B: ByteTransport, G: ByteTransport> OnlineTtsChain<B, G> {
     /// 测试注入 fake 传输；运行时用 [`OnlineTtsChain::default`]。
     pub fn with_transports(baidu: B, google: G) -> Self {
-        Self { baidu, google }
+        Self {
+            baidu,
+            google,
+            baidu_down_until: Mutex::new(None),
+            google_down_until: Mutex::new(None),
+        }
     }
 
     /// Google 单次上限 200；上层可能传来 400 字符的块，这里再切。
@@ -64,9 +77,8 @@ impl<B: ByteTransport, G: ByteTransport> OnlineTtsChain<B, G> {
         }
         let mut bytes = Vec::new();
         for part in &parts {
-            let audio = fetch_with_retry(&self.google, &|transport| {
-                GoogleTts::fetch(transport, language, part)
-            })?;
+            // Google 在部分网络整段不可达；这里不做重试，避免每次多等一个超时。
+            let audio = GoogleTts::fetch(&self.google, language, part)?;
             append_mp3(&mut bytes, &audio);
         }
         Ok(bytes)
@@ -75,20 +87,45 @@ impl<B: ByteTransport, G: ByteTransport> OnlineTtsChain<B, G> {
 
 impl<B: ByteTransport, G: ByteTransport> OnlineTts for OnlineTtsChain<B, G> {
     fn fetch(&self, language: &Lang, text: &str) -> Result<Vec<u8>, SpeechError> {
-        let baidu_error = if BaiduTts::supports(language) {
+        let mut baidu_error = None;
+        if BaiduTts::supports(language) && !is_cooling(&self.baidu_down_until) {
             match fetch_with_retry(&self.baidu, &|transport| {
                 BaiduTts::fetch(transport, language, text)
             }) {
-                Ok(bytes) => return Ok(bytes),
-                Err(error) => Some(error),
+                Ok(bytes) => {
+                    clear_cooldown(&self.baidu_down_until);
+                    return Ok(bytes);
+                }
+                Err(error) => {
+                    if is_network_error(&error) {
+                        cool_down(&self.baidu_down_until);
+                    }
+                    baidu_error = Some(error);
+                }
             }
-        } else {
-            None
-        };
+        }
+
+        // Google 已知不可达时直接返回，不再让用户为同一次超时重复等待。
+        if is_cooling(&self.google_down_until) {
+            let message = match baidu_error {
+                Some(baidu) => format!(
+                    "{BAIDU_LABEL}：{}；当前网络无法访问在线朗读服务",
+                    detail(&baidu)
+                ),
+                None => "当前网络无法访问在线朗读服务".into(),
+            };
+            return Err(SpeechError::OnlineFailed(message));
+        }
 
         match self.fetch_google_chunked(language, text) {
-            Ok(bytes) => Ok(bytes),
+            Ok(bytes) => {
+                clear_cooldown(&self.google_down_until);
+                Ok(bytes)
+            }
             Err(google_error) => {
+                if is_network_error(&google_error) {
+                    cool_down(&self.google_down_until);
+                }
                 let message = match baidu_error {
                     Some(baidu) => format!(
                         "{BAIDU_LABEL}：{}；{GOOGLE_LABEL}：{}",
@@ -108,6 +145,44 @@ impl<B: ByteTransport, G: ByteTransport> OnlineTts for OnlineTtsChain<B, G> {
         } else {
             GoogleTts::MAX_CHARS
         }
+    }
+}
+
+fn is_cooling(slot: &Mutex<Option<Instant>>) -> bool {
+    let Ok(mut until) = slot.lock() else {
+        return false;
+    };
+    match *until {
+        Some(deadline) if deadline > Instant::now() => true,
+        Some(_) => {
+            *until = None;
+            false
+        }
+        None => false,
+    }
+}
+
+fn cool_down(slot: &Mutex<Option<Instant>>) {
+    if let Ok(mut until) = slot.lock() {
+        *until = Some(Instant::now() + SOURCE_COOLDOWN);
+    }
+}
+
+fn clear_cooldown(slot: &Mutex<Option<Instant>>) {
+    if let Ok(mut until) = slot.lock() {
+        *until = None;
+    }
+}
+
+/// 传输层错误才触发冷却；4xx / 超长 / 语言不支持不说明“这个源连不上”。
+fn is_network_error(error: &SpeechError) -> bool {
+    match error {
+        SpeechError::OnlineFailed(message) => {
+            message.starts_with("TTS 连接")
+                || message.starts_with("TTS 域名")
+                || message.starts_with("TTS 网络")
+        }
+        SpeechError::OfflineFailed(_) => false,
     }
 }
 
@@ -281,6 +356,20 @@ mod tests {
     }
 
     #[test]
+    fn a_google_timeout_is_remembered_and_skipped_on_the_next_click() {
+        let google = FakeTransport::failing("TTS 连接超时或被重置");
+        let chain = OnlineTtsChain::with_transports(FakeTransport::responding(b"baidu"), google);
+        assert!(chain.fetch(&Lang::new("de"), "Benutzerhandbuch").is_err());
+        assert_eq!(chain.google.call_count(), 1, "Google 超时后不重试");
+        assert!(chain.fetch(&Lang::new("de"), "Benutzerhandbuch").is_err());
+        assert_eq!(
+            chain.google.call_count(),
+            1,
+            "冷却期内不应再次请求 Google"
+        );
+    }
+
+    #[test]
     fn chunk_limit_follows_the_source_that_would_serve_the_language() {
         let chain = OnlineTtsChain::with_transports(
             FakeTransport::responding(b""),
@@ -346,5 +435,32 @@ mod tests {
         let size = std::fs::metadata(&path).expect("读取音频").len();
         assert!(size > 20_000, "长文本音频过小：{size}");
         println!("audio={} bytes={size}", path.display());
+    }
+
+    /// 真联网自测：Google 不可达时错误里不能出现卡片原文或带 `q=` 的 URL；
+    /// 第二次点击应命中冷却、立刻返回。默认忽略。
+    #[test]
+    #[ignore = "需要联网；验证不可达源不泄露原文"]
+    fn an_unreachable_google_source_does_not_leak_text_and_cools_down() {
+        let chain = OnlineTtsChain::default();
+        let text = "Benutzerhandbuch";
+        let started = std::time::Instant::now();
+        let error = chain.fetch(&Lang::new("de"), text).unwrap_err();
+        let message = detail(&error);
+        assert!(!message.contains(text), "错误泄露原文：{message}");
+        assert!(
+            !message.contains("translate.googleapis"),
+            "错误泄露请求 URL：{message}"
+        );
+        assert!(message.contains("Google"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let started = std::time::Instant::now();
+        let _ = chain.fetch(&Lang::new("de"), text);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "冷却期内应立刻返回，实际 {:?}",
+            started.elapsed()
+        );
     }
 }

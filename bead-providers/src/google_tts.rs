@@ -57,7 +57,9 @@ impl ByteTransport for UreqByteTransport {
         for (name, value) in &request.headers {
             req = req.set(name, value);
         }
-        let response = req.call().map_err(|error| SpeechError::OnlineFailed(format!("TTS 网络错误：{error}")))?;
+        let response = req
+            .call()
+            .map_err(|error| describe_request_error(&error))?;
         if response.status() != 200 {
             return Err(SpeechError::OnlineFailed(format!(
                 "TTS HTTP {}",
@@ -69,8 +71,33 @@ impl ByteTransport for UreqByteTransport {
             .into_reader()
             .take(4 * 1024 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|error| SpeechError::OnlineFailed(format!("TTS 读取失败：{error}")))?;
+            .map_err(|_| SpeechError::OnlineFailed("TTS 读取失败".into()))?;
         Ok(bytes)
+    }
+}
+
+/// 把 ureq 错误压成不含 URL / 文本 / 原始 IO 消息的短标签。
+///
+/// ureq 的 `Display` 会带上完整请求 URL；朗读 URL 的 `q=` 里就是卡片原文，
+/// 直接展示或写日志等于泄露用户文本。这里只保留错误类别。
+fn describe_request_error(error: &ureq::Error) -> SpeechError {
+    match error {
+        ureq::Error::Status(status, _) => {
+            SpeechError::OnlineFailed(format!("TTS HTTP {status}"))
+        }
+        ureq::Error::Transport(transport) => {
+            SpeechError::OnlineFailed(format!("TTS {}", describe_transport_kind(transport.kind())))
+        }
+    }
+}
+
+fn describe_transport_kind(kind: ureq::ErrorKind) -> &'static str {
+    match kind {
+        ureq::ErrorKind::Dns => "域名解析失败",
+        ureq::ErrorKind::ConnectionFailed => "连接失败",
+        ureq::ErrorKind::Io => "连接超时或被重置",
+        ureq::ErrorKind::BadStatus | ureq::ErrorKind::BadHeader => "响应格式异常",
+        _ => "网络错误",
     }
 }
 
@@ -187,5 +214,21 @@ mod tests {
         let transport = UreqByteTransport::new(Duration::from_secs(8));
         let bytes = GoogleTts::fetch(&transport, &Lang::new("en"), "Hello world").expect("Google 朗读失败");
         assert!(bytes.len() > 100, "音频字节数异常：{}", bytes.len());
+    }
+
+    #[test]
+    fn transport_errors_are_reduced_to_a_category_without_the_request_url() {
+        assert_eq!(
+            describe_transport_kind(ureq::ErrorKind::Io),
+            "连接超时或被重置"
+        );
+        assert_eq!(
+            describe_transport_kind(ureq::ErrorKind::Dns),
+            "域名解析失败"
+        );
+        assert_eq!(
+            describe_transport_kind(ureq::ErrorKind::ConnectionFailed),
+            "连接失败"
+        );
     }
 }
