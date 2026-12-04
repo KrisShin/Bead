@@ -1,12 +1,13 @@
 # 朗读（TTS）技术选型与设计
 
 > 状态：**2026-11-07 已批准并实施 MVP**（工作区改动，未提交）。§9 五项均按建议获批；实施结果与真机验证缺口见 §7.2 / §7.3。
-> 事实核查时间：2026-11-07。外部事实标注「已核实 / 估计 / 实测」，过期需重查。
+> **2026-12-04 修订**：在线源改为百度优先、Google 兜底（§1.2.1）；新增 ID3 拼接与 50MB 缓存上限。
+> 事实核查时间：2026-11-07（在线源可达性于 2026-12-04 复测）。外部事实标注「已核实 / 估计 / 实测」，过期需重查。
 > 当前实现：`bead-core/src/speech.rs`（音色匹配 / 切块 / 在线缓存）、`src-tauri/src/speech_local.rs`（SAPI 子进程）、`src-tauri/src/main.rs` 的 `SpeechService`、`web/app.js` 的 `speakCard` / `applySpeechEvent`。
 
 ## 0. 结论先行
 
-1. **引擎**：MVP 继续用 **Windows 本机 SAPI5**（PowerShell `System.Speech` 子进程），补齐「按语言选音色、语速/音量、可停止、可抢占」。**本地优先**；在线只在该语言没有本地音色时作显式兜底，并在按钮上标「在线」。Edge 非官方朗读接口与 Piper 不进 MVP；`translate_tts` 已从默认路径降级为缺音色兜底（D30 与 README 已同步修订）。
+1. **引擎**：MVP 继续用 **Windows 本机 SAPI5**（PowerShell `System.Speech` 子进程），补齐「按语言选音色、语速/音量、可停止、可抢占」。**本地优先**；在线只在该语言没有本地音色时作显式兜底，并在按钮上标「在线」。在线源自 2026-12-04 起为 **百度优先、Google 兜底**（见 §1.2.1）。Edge 非官方朗读接口与 Piper 不进 MVP；`translate_tts` 已从默认路径降级为缺音色兜底（D30 与 README 已同步修订）。
 2. **架构**：朗读放在 **Rust 侧**，新增独立 `SpeechService` 与独立的 `speech` 事件；**不进入** `Document`、`SyncCoordinator`、「翻译 epoch」与 `StateView` 快照。前端只负责 `<audio>` 播放与按钮状态，不用 `speechSynthesis` 做主路径。
 3. **播放**：全进程一个朗读实例，**latest-wins 抢占**；同一张卡再点即停止；收起面板 / ESC / 点外部 / 清空 / 删卡 / 改该卡语言 / 该卡文本变化时立即停止；锁定、拖卡、其他卡编辑不打断。
 4. **高亮**：MVP **不做逐句高亮**。卡片正文是 `<textarea>`，无法对子串着色；二期若要高亮，必须先改正文渲染形态，并只在能提供 word-boundary 的后端上做。
@@ -67,6 +68,30 @@
 - Google `translate_tts`：与 Edge 同属灰区；本机实测可达但单段约 2s（2026-11-07，HTTP 200 / audio/mpeg），只保留为「无本地音色时的在线兜底」，并在 UI 标示。
 - Piper：体积、GPL、日语质量三项都不满足本阶段。
 - 云 TTS：留作二期「用户自带 key」的可选增强，不进 MVP。
+
+### 1.2.1 在线源链（2026-12-04 修订）
+
+2026-12-04 本机复测：`translate.googleapis.com/translate_tts` 连接超时（21s），
+`translate.google.com` 6s 超时；同一网络下 MyMemory 正常、`fanyi.baidu.com/gettts`
+HTTP 200 / `audio/mpeg` / 约 0.3s。百度覆盖 zh / en / ja / ko（其他语言 403）；
+1000 字符可用、2000 字符返回 200 但 body 为空。Edge WSS 仍需签名参数，本机实测 403，
+维持“不接入”的结论。
+
+因此在线兜底从“仅 Google”改为 **百度优先、Google 兜底**：
+
+| 项 | 规则 |
+|---|---|
+| 语言路由 | zh/en/ja/ko → 百度；其余池内语言 → Google |
+| 单块上限 | 百度 400 字符；Google 200 字符；回退 Google 时链内把 400 块再切到 200 |
+| 重试 | 每源失败重试 1 次；4xx、超长、语言不支持不重试 |
+| 超时 | 百度 8s；Google 2.5s；连接超时 2s/地址；整次朗读总预算 20s |
+| 解析 | IPv4 优先：本机百度解析出 IPv6 在前且 TCP 不可达，ureq 默认会先卡满超时 |
+| 拼接 | 第 2 块起剥离 ID3 头；空白文本不请求 |
+| 缓存 | 50MB 上限，按 mtime 淘汰；在线音频缓存键不含 rate |
+| 失败 | 两源都失败时返回包含双方原因的错误，并提示可安装系统语音包 |
+
+两个源都是**非官方、无授权端点**，可能变更或限流；保留多源与明确失败提示，
+不把它写成“稳定服务”。
 
 **现有决策的修订（用户 2026-11-07 批准，已落实）**：
 
@@ -352,6 +377,9 @@ SelectionCapture ── { text, lang_hint } ──> SyncCoordinator.accept_text(
 - 面板收起 / ESC / 点外部 / 清空 / 删卡 / 改语言 / 改文本逐条停止。
 - 编辑后立刻点朗读读到新文本；改语速后缓存键切换会重新请求。
 - 在线兜底本机实测端点可达（HTTP 200 / audio/mpeg / 约 2s），但**未在应用内走完整链路**。
+- **2026-12-04 复测**：Google 端点在本机已不可达；百度 `gettts` 通过 `#[ignore]` 联网测试
+  （0.45s，返回非空 MP3）。在线源链的听感、长文本块边界、IPv6 不可达网络下的回退顺序
+  仍需真机逐项确认。
 
 **设计中的建议项，本轮未实现**：
 
@@ -391,10 +419,26 @@ pub struct VoiceInfo { pub id: String, pub culture: String, pub enabled: bool }
 pub fn cultures_for(code: &str) -> &'static [&'static str];
 pub fn choose_voice(lang: &Lang, voices: &[VoiceInfo]) -> Option<&VoiceInfo>;
 pub fn chunk_text(text: &str, max: usize) -> Vec<String>;   // 每块 ≤ max 字符，不静默截断
+pub fn strip_id3(bytes: &[u8]) -> &[u8];
+pub fn append_mp3(destination: &mut Vec<u8>, part: &[u8]);  // 第一块保留 ID3，后续剥离
+
+pub trait OnlineTts: Send + Sync {
+    fn fetch(&self, lang: &Lang, text: &str) -> Result<Vec<u8>, SpeechError>;
+    fn max_chunk_chars(&self, lang: &Lang) -> usize;        // 默认 200
+}
 
 impl<O: OnlineTts> SpeechManager<O> {
     pub fn request(&self, lang: &Lang, text: &str, profile: &SpeechProfile) -> Result<PathBuf, SpeechError>;
+    pub fn with_cache_limit(self, bytes: u64) -> Self;      // 默认 50MB
+    pub fn with_total_budget(self, budget: Duration) -> Self; // 默认 20s
 }
+```
+
+```rust
+// bead-providers/src/online_tts.rs（2026-12-04 新增）
+pub struct OnlineTtsChain<B, G>;
+impl<B: ByteTransport, G: ByteTransport> OnlineTts for OnlineTtsChain<B, G> { ... }
+impl OnlineTtsChain { pub fn supports(lang: &Lang) -> bool; }
 ```
 
 ```rust

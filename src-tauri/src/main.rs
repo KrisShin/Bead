@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bead_core::{
     check_for_update, choose_voice, complete_translations, ApplyOutcome, ChainConfig, Clock,
     CommitOutcome, HeuristicDetector, HoverAction, HoverEvent, HoverState, HoverStateMachine, Lang,
-    LanguagePool, OnlineTts, ProviderChain, SensitiveFilter, SensitiveVerdict, SlotStatus,
+    LanguagePool, ProviderChain, SensitiveFilter, SensitiveVerdict, SlotStatus,
     SpeechError, SpeechManager, SpeechProfile, SyncCoordinator, SyncPlan, UpdateStatus, VoiceInfo,
 };
 use bead_providers::{build_translator, list_models, Engine, GitHubReleaseFetcher, ProviderConfig, UreqTransport};
@@ -666,17 +666,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// 在线 TTS：Google translate_tts（无 key）。只在「该语言没有本地音色」且用户允许
-/// 在线兜底时才调用；有本地音色时绝不把文本发往网络。
-struct GoogleTtsOnline {
-    transport: bead_providers::UreqByteTransport,
-}
-
-impl OnlineTts for GoogleTtsOnline {
-    fn fetch(&self, language: &Lang, text: &str) -> Result<Vec<u8>, SpeechError> {
-        bead_providers::GoogleTts::fetch(&self.transport, language, text)
-    }
-}
+/// 在线 TTS 源链：百度优先（zh/en/ja/ko），Google 兜底其余语言。
+/// 只在「该语言没有本地音色」时才调用；有本地音色时绝不把文本发往网络。
 
 /// 一次朗读请求的结果。`kind`：local = 本地引擎已开口；file = 前端用 `<audio>` 播；
 /// error / unavailable / cancelled = 明确失败或已被新请求取代，前端据此出轻提示。
@@ -748,11 +739,11 @@ struct SpeechService {
     active: Mutex<Option<ActiveSpeech>>,
     voices: Mutex<VoiceCache>,
     status: Mutex<SpeechView>,
-    manager: SpeechManager<GoogleTtsOnline>,
+    manager: SpeechManager<bead_providers::OnlineTtsChain>,
 }
 
 impl SpeechService {
-    fn new(manager: SpeechManager<GoogleTtsOnline>) -> Self {
+    fn new(manager: SpeechManager<bead_providers::OnlineTtsChain>) -> Self {
         Self {
             ticket: AtomicU64::new(0),
             active: Mutex::new(None),
@@ -1463,7 +1454,7 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
                 let state = app.state::<AppState>();
                 state.speech.resolving(&app, ticket, &lang);
             }
-            let profile = SpeechProfile::online(speech_local::rate_to_sapi(rate));
+            let profile = SpeechProfile::online();
             let handle = app.clone();
             let request_lang = lang.clone();
             let request_text = text.clone();
@@ -1483,18 +1474,18 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
                         return speak_error_result(
                             ticket,
                             &lang,
-                            "google",
+                            "online",
                             "cancelled",
                             String::new(),
                             Some("superseded"),
                         );
                     }
-                    state.speech.playing(&app, ticket, &lang, "google");
+                    state.speech.playing(&app, ticket, &lang, "online");
                     SpeakResult {
                         kind: "file".into(),
                         ticket,
                         lang,
-                        backend: "google".into(),
+                        backend: "online".into(),
                         url: path.to_string_lossy().to_string(),
                         error: None,
                         reason: None,
@@ -1504,11 +1495,11 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
                     let message = speech_error_message(&error);
                     state
                         .speech
-                        .fail(&app, ticket, &lang, "google", message.clone());
+                        .fail(&app, ticket, &lang, "online", message.clone());
                     speak_error_result(
                         ticket,
                         &lang,
-                        "google",
+                        "online",
                         "error",
                         message,
                         Some("online_failed"),
@@ -1518,11 +1509,11 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
                     let message = format!("在线朗读任务失败：{error}");
                     state
                         .speech
-                        .fail(&app, ticket, &lang, "google", message.clone());
+                        .fail(&app, ticket, &lang, "online", message.clone());
                     speak_error_result(
                         ticket,
                         &lang,
-                        "google",
+                        "online",
                         "error",
                         message,
                         Some("online_failed"),
@@ -1535,8 +1526,35 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
 
 fn speech_error_message(error: &SpeechError) -> String {
     match error {
-        SpeechError::OnlineFailed(message) => format!("在线朗读失败：{message}"),
+        SpeechError::OnlineFailed(message) => {
+            // 在线失败最常见的原因是当前网络访问不到源；给一条用户能执行的下一步，
+            // 而不是只报“网络错误”。没有可用在线源的语言也应引导去装系统语音包。
+            if message.contains("语音包") {
+                format!("在线朗读失败：{message}")
+            } else {
+                format!("在线朗读失败：{message}。可在系统设置安装该语言语音包后重试。")
+            }
+        }
         SpeechError::OfflineFailed(message) => format!("本机朗读失败：{message}"),
+    }
+}
+
+#[cfg(test)]
+mod speech_message_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreachable_online_source_suggests_installing_a_system_voice() {
+        let message = speech_error_message(&SpeechError::OnlineFailed("网络不可达".into()));
+        assert!(message.contains("语音包"), "{message}");
+    }
+
+    #[test]
+    fn an_already_actionable_message_is_not_duplicated() {
+        let message = speech_error_message(&SpeechError::OnlineFailed(
+            "当前无可用朗读源；可在系统设置安装该语言语音包".into(),
+        ));
+        assert_eq!(message.matches("语音包").count(), 1, "{message}");
     }
 }
 
@@ -1623,13 +1641,25 @@ async fn speech_capabilities(app: tauri::AppHandle) -> SpeechCapabilitiesView {
                     backend: "local".into(),
                     reason: Some(format!("本机音色：{}", voice.id)),
                 }
-            } else {
+            } else if bead_providers::OnlineTtsChain::supports(&language) {
                 // 缺音色时固定在线兜底（设置页已移除该开关）。
                 SpeechCapabilityView {
                     lang,
                     enabled: true,
                     backend: "online".into(),
-                    reason: Some("未安装该语言语音，将使用在线朗读（文本会发送到在线服务）".into()),
+                    reason: Some(
+                        "未安装该语言语音，将使用在线朗读（文本会发送到在线服务）".into(),
+                    ),
+                }
+            } else {
+                // 没有本地音色、也没有在线源：如实置灰，不让用户点了才失败。
+                SpeechCapabilityView {
+                    lang,
+                    enabled: false,
+                    backend: "none".into(),
+                    reason: Some(
+                        "当前无可用朗读源；可在系统设置安装该语言语音包".into(),
+                    ),
                 }
             }
         })
@@ -3901,9 +3931,7 @@ fn main() {
             settings_dir: Mutex::new(None),
             history: Mutex::new(history::TranslationHistory::empty(history::DEFAULT_CAPACITY)),
             speech: SpeechService::new(SpeechManager::new(
-                GoogleTtsOnline {
-                    transport: bead_providers::UreqByteTransport,
-                },
+                bead_providers::OnlineTtsChain::default(),
                 std::env::temp_dir().join("bead-tts"),
             )),
             ocr: ocr::Manager::default(),
