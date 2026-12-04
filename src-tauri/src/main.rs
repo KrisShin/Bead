@@ -28,7 +28,7 @@ mod selection_watch;
 mod uia;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -1072,6 +1072,8 @@ struct ProviderView {
 #[derive(Serialize, Clone)]
 struct SettingsView {
     auto_read_clipboard: bool,
+    /// 界面语言偏好：`auto` / `zh` / `en`；auto 由前端按系统语言解析。
+    ui_language: String,
     hover_delay_ms: u64,
     /// 前端据此排 grace tick；必须从 Rust 读，写死常量会让自定义延迟永远不生效。
     leave_grace_ms: u64,
@@ -1170,6 +1172,7 @@ fn snapshot(state: &AppState) -> StateView {
         },
         settings: SettingsView {
             auto_read_clipboard: settings.auto_read_clipboard,
+            ui_language: settings.ui_language.clone(),
             hover_delay_ms: settings.hover_delay_ms,
             leave_grace_ms: settings.leave_grace_ms,
             selection_enabled: settings.selection_enabled,
@@ -3130,7 +3133,16 @@ fn check_updates(state: tauri::State<'_, AppState>) -> StateView {
     snapshot(state.inner())
 }
 
-/// 保存面板设置（自动读剪贴板、悬停延迟、划词开关、划词热键）并即时生效。
+/// 界面语言只接受三个值；未知值回落 auto，避免前端传入任意字符串。
+fn normalize_ui_language(value: &str) -> &'static str {
+    match value {
+        "zh" => "zh",
+        "en" => "en",
+        _ => "auto",
+    }
+}
+
+/// 保存面板设置（自动读剪贴板、悬停延迟、划词开关、划词热键、界面语言）并即时生效。
 /// 划词开关同时决定图标与选区监听的生命周期；朗读参数与更新检查已固定，不再入参。
 /// 延迟生效通过重建状态机完成，展开态会复位——该动作本身就来自展开的面板，代价可接受。
 #[tauri::command(rename_all = "snake_case")]
@@ -3140,6 +3152,7 @@ fn set_settings(
     hover_delay_ms: u64,
     selection_enabled: bool,
     selection_hotkey: Option<String>,
+    ui_language: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> StateView {
     let delay = hover_delay_ms.clamp(50, 2000);
@@ -3153,6 +3166,9 @@ fn set_settings(
         settings.auto_read_clipboard = auto_read_clipboard;
         settings.hover_delay_ms = delay;
         settings.selection_enabled = selection_enabled;
+        if let Some(language) = ui_language {
+            settings.ui_language = normalize_ui_language(&language).into();
+        }
         let grace = settings.leave_grace_ms;
         *state.hover.lock().expect("hover state poisoned") =
             HoverStateMachine::new(delay, grace);
@@ -3901,6 +3917,54 @@ const BOARD_WINDOW_WIDTH: f64 = 613.0;
 /// 在两种形态之间抖动半像素。窗口位置按 `x = 胶囊左缘 - 272` 换算，胶囊的屏幕矩形全程不动。
 const CAPSULE_LEFT_IN_PANEL: f64 = 272.0;
 
+/// 0.3.5 把 identifier 从 `dev.bead.app` 改为 `top.toputils.bead`，数据目录随之变化。
+/// 新目录还没有对应文件时继续使用旧目录，避免升级后设置、历史或 OCR 资产看起来“消失”。
+fn legacy_data_dir(new: &Path, markers: &[&str]) -> PathBuf {
+    let Some(legacy) = new.parent().map(|parent| parent.join("dev.bead.app")) else {
+        return new.to_path_buf();
+    };
+    let exists = |dir: &Path| markers.iter().any(|marker| dir.join(marker).exists());
+    if exists(&legacy) && !exists(new) {
+        legacy
+    } else {
+        new.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod storage_migration_tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bead-storage-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_legacy_identifier_directory_is_used_until_the_new_one_has_data() {
+        let root = temp_root("legacy");
+        let legacy = root.join("dev.bead.app");
+        let current = root.join("top.toputils.bead");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("settings.json"), "{}").unwrap();
+        assert_eq!(legacy_data_dir(&current, &["settings.json"]), legacy);
+
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("settings.json"), "{}").unwrap();
+        assert_eq!(legacy_data_dir(&current, &["settings.json"]), current);
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
 fn main() {
     startup_log::reset(env!("CARGO_PKG_VERSION"));
     install_panic_log_hook();
@@ -4120,7 +4184,11 @@ fn main() {
 
             // 加载用户设置并应用：语言池、悬停延迟、引擎链（工单 05 持久化）。
             let state = app.state::<AppState>();
-            let dir = app.path().app_config_dir().ok();
+            let dir = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|new| legacy_data_dir(&new, &["settings.json", "history.json"]));
             if let Some(dir) = &dir {
                 let loaded = settings::load(dir);
                 let saved_anchor = loaded.capsule_anchor;
@@ -4149,7 +4217,8 @@ fn main() {
                 *state.settings_dir.lock().expect("settings dir poisoned") = Some(dir.clone());
                 // OCR 资产放应用数据目录（与 settings.json 同根、不同子目录）。
                 // 清单拉取放后台线程：启动路径不等网络，拿到远端清单后再刷新一次设置页。
-                if let Ok(data_dir) = app.path().app_data_dir() {
+                if let Ok(new_data_dir) = app.path().app_data_dir() {
+                    let data_dir = legacy_data_dir(&new_data_dir, &["ocr"]);
                     state.ocr.configure(&data_dir);
                 }
                 let ocr_handle = app.handle().clone();

@@ -15,6 +15,13 @@
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
     const button = document.getElementById('anchor');
+    // 图标窗不读取主窗口的设置；按系统语言做最小本地化即可。
+    if (typeof navigator !== 'undefined' && !/^zh/i.test(navigator.language || '')) {
+      document.documentElement.lang = 'en';
+      document.title = 'Bead selection translation';
+      button.setAttribute('aria-label', 'Translate selected text');
+      button.title = 'Translate selected text';
+    }
     // 图标窗是复用的同一个 WebView（只 hide/show，不重新加载页面），
     // 因此 disabled 不能只在点击时置位、成功路径却不复位，否则第一次点击成功后
     // 后续每次图标出现都会是一个 disabled 按钮：看得见、点不动。

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { escapeHtml, renderBoard } from './render.js';
+import { setUiLanguage } from './i18n.js';
 
 const expanded = {
   view: 'expanded',
@@ -12,6 +13,10 @@ const expanded = {
 };
 
 describe('board rendering', () => {
+  beforeEach(() => {
+    setUiLanguage('zh', 'zh-CN');
+  });
+
   it('renders one card per language with its text', () => {
     const html = renderBoard(expanded);
     expect(html.match(/<article class="card/g)).toHaveLength(2);

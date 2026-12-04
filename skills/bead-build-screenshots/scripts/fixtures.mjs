@@ -18,6 +18,7 @@ const WIDTHS = { 2: 414, 3: 613, 4: 812, 5: 1011 };
 function settings(overrides = {}) {
   return {
     auto_read_clipboard: true,
+    ui_language: 'zh',
     hover_delay_ms: 200,
     leave_grace_ms: 800,
     selection_enabled: false,
