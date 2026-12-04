@@ -87,7 +87,7 @@
 - **D52** identifier 与数据目录（2026-12-04，0.3.5）：`dev.bead.app` 以 `.app` 结尾会触发 Tauri 打包警告，改为 `top.toputils.bead`。旧目录存在 `settings.json` / `history.json` / `ocr` 时继续沿用旧目录，避免升级后设置、历史与 OCR 资产“消失”；新用户使用新目录。`legacy_data_dir` 有单测。
 
 - **D53** 朗读改为纯本地（2026-12-04，业主指令）：只使用系统已安装的语音包；没有对应音色的卡片**不显示朗读按钮**，`speak_card` / `speak_text` 对该语言直接返回 `unavailable`，不再回退到百度/Google。`SpeechService` 移除在线 manager；`bead-providers` 的在线 TTS 代码保留并有测试，但主程序不再装配。设置页隐私文案改为“朗读只使用本机语音包，不联网”。
-- **D54** OCR 清单 v2 与多语言包（2026-12-04，0.4.0）：资产分三层——`runtime`（onnxruntime）、`shared`（det + cls）、`packs`（每种/组语言一个 rec）。语言包：`cjk`（中英日繁）、`zh_en`（旧 v4 兼容）、`ko`、`latin`（德法西葡意印尼荷土越）、`eslav`（俄乌）、`arabic`、`thai`。下载器只拉“运行时 + 共享 + 勾选包”；已安装目录直接补装，不重复下载。引擎按卡语言选包，未装则回退系统 OCR。v5 rec 模型从 RapidOCR ModelScope `v3.10.0` 固定版本下载，SHA256 固定；模型内嵌 `character` 字典。实测：v5 cjk 识别截图中的中/英/日文本；latin 包识别 `Benutzerhandbuch` / `Guten Morgen` 正确；cjk 下载自测 41MB、11.87s 通过。
+- **D54** OCR 清单 v2 与多语言包（2026-12-04，0.4.0）：资产分三层——`runtime`（onnxruntime）、`shared`（det + cls）、`packs`（每种/组语言一个 rec）。语言包：`cjk`（中英日繁）、`zh_en`（旧 v4 兼容）、`ko`、`latin`（德法西葡意印尼荷土越）、`eslav`（俄乌）、`arabic`、`thai`。下载器只拉“运行时 + 共享 + 勾选包”；已安装目录直接补装，不重复下载。引擎按卡语言选包，未装则回退系统 OCR。v5 rec 模型已镜像到 ModelScope `KrisShin/Bead-OCR`（master `24a00ca`，LFS），清单首源为自有仓库，RapidOCR `v3.10.0` 保留兜底；SHA256 固定，模型内嵌 `character` 字典。实测：v5 cjk 识别截图中的中/英/日文本；latin 包识别 `Benutzerhandbuch` / `Guten Morgen` 正确；cjk 从自有仓库下载 41MB、8.18s 通过。
 
 ## Facts (Stage 1 实测 / 查证)
 

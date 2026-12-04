@@ -231,7 +231,7 @@ P0 在线朗读（1 轮）
 > **状态（2026-12-04）**：清单 v2、运行时/共享/语言包三层、分包下载与删除、按卡片语言路由、
 > 设置页勾选 UI、v1 迁移与测试已完成。cjk 包联网下载自测 41MB / 11.87s 通过；
 > v5 cjk 识别截图中的中/英/日文本，latin 包识别 `Benutzerhandbuch` / `Guten Morgen` 正确。
-> 模型来源 RapidOCR ModelScope `v3.10.0`，SHA256 固定；发布仍需把资产镜像到自有仓库时再跑 publish 脚本。
+> 模型已镜像到 ModelScope `KrisShin/Bead-OCR`（master `24a00ca`），清单首源为自有仓库；RapidOCR `v3.10.0` 保留兜底，SHA256 固定。
 
 ### 3.1 目标
 
