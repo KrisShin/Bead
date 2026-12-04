@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bead_core::speech::append_mp3;
-use bead_core::{chunk_text, Lang, OnlineTts, SpeechError, SpeechManager, SpeechProfile};
+use bead_core::{chunk_text, Lang, OnlineTts, SpeechError};
 
 use crate::baidu_tts::BaiduTts;
 use crate::google_tts::{ByteTransport, GoogleTts, UreqByteTransport};
@@ -224,6 +224,7 @@ fn detail(error: &SpeechError) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bead_core::{SpeechManager, SpeechProfile};
     use crate::transport::HttpRequest;
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};

@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### 变更
+
+- 设置页底部改为两个可点击入口：左侧「Bead 官网」打开 `https://bead.toputils.top`，
+  右侧「toputils.top」打开 TopUtils 主站；由 Rust 白名单命令交给系统浏览器，
+  WebView 自身不导航。
+
 ### 修复
 
 - 在线朗读错误不再回显卡片原文与请求 URL：ureq 错误只映射为“连接超时 / 连接失败 /

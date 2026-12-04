@@ -1317,18 +1317,37 @@ fn run_update_check() {
 }
 }
 
-/// 前往下载：只打开浏览器跳 Release 页，绝不下载/替换自身（产品红线）。
-#[tauri::command]
-fn open_release_page(app: tauri::AppHandle) {
-    let url = "https://github.com/KrisShin/Bead/releases/latest";
-    let _ = match std::env::consts::OS {
+/// 用系统默认浏览器打开一个固定 URL。只接受调用方写死的白名单地址，
+/// 不接受前端传入的任意字符串，避免把悬浮窗变成任意 URL 跳板。
+fn open_external(url: &str) -> Result<(), String> {
+    let status = match std::env::consts::OS {
         "windows" => std::process::Command::new("cmd")
             .args(["/c", "start", "", url])
             .spawn(),
         "macos" => std::process::Command::new("open").arg(url).spawn(),
         _ => std::process::Command::new("xdg-open").arg(url).spawn(),
     };
+    status
+        .map(|_| ())
+        .map_err(|error| format!("打开链接失败：{error}"))
+}
+
+/// 前往下载：只打开浏览器跳 Release 页，绝不下载/替换自身（产品红线）。
+#[tauri::command]
+fn open_release_page(app: tauri::AppHandle) {
+    let _ = open_external("https://github.com/KrisShin/Bead/releases/latest");
     let _ = app;
+}
+
+/// 设置页底部两个站点入口：`product` = Bead 产品官网，`toputils` = TopUtils 主站。
+#[tauri::command]
+fn open_site(site: String) -> Result<(), String> {
+    let url = match site.as_str() {
+        "product" => "https://bead.toputils.top",
+        "toputils" => "https://toputils.top",
+        _ => return Err("未知站点".into()),
+    };
+    open_external(url)
 }
 
 /// 朗读一张卡：本地有音色就本机发声；只有缺音色且允许在线兜底时才联网。
@@ -3983,6 +4002,7 @@ fn main() {
             apply_history,
             clear_history,
             open_release_page,
+            open_site,
             test_provider,
             list_provider_models,
             speak_card,

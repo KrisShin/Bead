@@ -140,8 +140,8 @@ export function renderBoard(view) {
     <button type="button" data-action="clear-history">清空历史</button>
     <button type="button" data-action="check-updates">检查更新</button>
     <div class="board__about">
-      <span class="board__about-brand">TopUtils · 顶尖工具</span>
-      <span class="board__about-site">https://toputils.top</span>
+      <a class="board__about-brand" href="https://bead.toputils.top" data-action="open-site" data-site="product" target="_blank" rel="noreferrer" title="Bead 产品官网">Bead 官网</a>
+      <a class="board__about-site" href="https://toputils.top" data-action="open-site" data-site="toputils" target="_blank" rel="noreferrer" title="TopUtils 主站">toputils.top</a>
     </div>
   </div>`
       : '';
