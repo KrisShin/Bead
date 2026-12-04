@@ -94,8 +94,15 @@ jobs:
             assets+=("$app_zip")
           fi
 
-          shasum -a 256 "${assets[@]}" > "SHA256SUMS-macos-${ARCH}"
-          cat "SHA256SUMS-macos-${ARCH}"
+          # 校验和只写文件名，不带构建目录：用户下载后可原地
+          # `shasum -a 256 -c SHA256SUMS-macos-<arch>`。
+          checksum_file="SHA256SUMS-macos-${ARCH}"
+          : > "$checksum_file"
+          for asset in "${assets[@]}"; do
+            digest="$(shasum -a 256 "$asset" | cut -d' ' -f1)"
+            printf '%s  %s\n' "$digest" "$(basename "$asset")" >> "$checksum_file"
+          done
+          cat "$checksum_file"
 
-          gh release upload "$TAG" "${assets[@]}" "SHA256SUMS-macos-${ARCH}" \
+          gh release upload "$TAG" "${assets[@]}" "$checksum_file" \
             --clobber --repo "$GITHUB_REPOSITORY"
