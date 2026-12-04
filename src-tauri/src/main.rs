@@ -76,6 +76,20 @@ mod win {
         pub fn IsWindow(hwnd: isize) -> i32;
     }
 
+    // ShellExecuteW 在 shell32，不在默认链接的系统库里；它直接调用系统 shell，
+    // 不创建控制台子进程，链接外部浏览器的首选入口。
+    #[link(name = "shell32")]
+    extern "system" {
+        pub fn ShellExecuteW(
+            hwnd: isize,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+
     pub const WM_HOTKEY: u32 = 0x0312;
     pub const WM_QUIT: u32 = 0x0012;
     pub const MOD_ALT: u32 = 0x0001;
@@ -1361,14 +1375,31 @@ fn run_update_check() {
 fn open_external(url: &str) -> Result<(), String> {
     let status = match std::env::consts::OS {
         "windows" => {
-            use std::os::windows::process::CommandExt;
-            // `cmd /c start` 会短暂创建控制台窗口；CREATE_NO_WINDOW 让 cmd 根本不建窗口。
-            // 不要换成 `powershell -WindowStyle Hidden`，它仍是先建窗口再隐藏，会闪一帧。
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            std::process::Command::new("cmd")
-                .args(["/c", "start", "", url])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
+            use std::os::windows::ffi::OsStrExt;
+            // 不走 `cmd /c start`：那会创建控制台子进程（即使加 CREATE_NO_WINDOW 也仍有
+            // 子进程）。ShellExecuteW 直接让系统 shell 打开默认浏览器，无窗口、无子进程。
+            let wide = |value: &str| -> Vec<u16> {
+                std::ffi::OsStr::new(value)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect()
+            };
+            let operation = wide("open");
+            let file = wide(url);
+            let result = unsafe {
+                win::ShellExecuteW(
+                    0,
+                    operation.as_ptr(),
+                    file.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    1, // SW_SHOWNORMAL
+                )
+            };
+            if result as isize <= 32 {
+                return Err(format!("打开链接失败：ShellExecuteW 返回 {result}"));
+            }
+            return Ok(());
         }
         "macos" => std::process::Command::new("open").arg(url).spawn(),
         _ => std::process::Command::new("xdg-open").arg(url).spawn(),
