@@ -9,12 +9,24 @@
   "tag": "ocr-v2.0.0",
   "released_at": "2026-12-04T02:00:00Z",
   "min_app_version": "0.4.0",
-  "runtime": {
-    "files": [
-      "onnxruntime.dll"
-    ],
-    "total_size": 19288888
-  },
+  "runtime": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "files": [
+        "onnxruntime.dll"
+      ],
+      "total_size": 19288888
+    },
+    {
+      "platform": "macos",
+      "arch": "arm64",
+      "files": [
+        "libonnxruntime.dylib"
+      ],
+      "total_size": 44797256
+    }
+  ],
   "shared": {
     "files": [
       "ch_PP-OCRv4_det_infer.onnx",
@@ -218,6 +230,15 @@
       "sources": [
         "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/th_PP-OCRv5_rec_mobile.onnx",
         "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/th_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "libonnxruntime.dylib",
+      "kind": "runtime",
+      "size": 44797256,
+      "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/libonnxruntime.dylib"
       ]
     }
   ]

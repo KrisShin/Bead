@@ -168,6 +168,12 @@ fn upscale_bgra(
 pub const ENGINE_SYSTEM: &str = "system";
 pub const ENGINE_BUNDLED: &str = "bundled";
 
+/// 当前平台是否有对应的 onnxruntime 资产与剪贴板取图实现。
+/// Linux 的 runtime / 取图还在后续平台适配中，先明确置灰。
+pub fn bundled_supported() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
+
 /// 设置页展示的一个语言包状态。
 pub struct PackStatus {
     pub id: String,
@@ -237,7 +243,7 @@ impl Manager {
     /// 运行时 + 共享模型的体积；UI 用它说明“语言包之外还要下载什么”。
     pub fn runtime_size(&self) -> u64 {
         let manifest = self.manifest.lock().expect("ocr manifest poisoned");
-        manifest.runtime.total_size + manifest.shared.total_size
+        manifest.runtime_size() + manifest.shared.total_size
     }
 
     pub fn runtime_installed(&self) -> bool {
@@ -433,9 +439,11 @@ impl Manager {
 
 /// 运行时与共享模型是否齐全。
 fn layer_ready(dir: &Path, manifest: &Manifest) -> bool {
-    manifest
-        .runtime
-        .files
+    let runtime = manifest.runtime_files();
+    if runtime.is_empty() {
+        return false;
+    }
+    runtime
         .iter()
         .chain(manifest.shared.files.iter())
         .all(|name| {

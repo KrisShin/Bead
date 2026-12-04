@@ -25,3 +25,20 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm test
+
+  macos:
+    name: cargo test + check (macOS arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: cargo test --manifest-path bead-core/Cargo.toml
+      - run: cargo test --manifest-path bead-providers/Cargo.toml
+      # 只有 macOS runner 能编译 cfg(target_os = "macos") 的平台层；
+      # 本机 Windows 无法验证这部分，CI 至少保证能构建。
+      - run: cargo check -p bead --all-targets
+      - run: npm test

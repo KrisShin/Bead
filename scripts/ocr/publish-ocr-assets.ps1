@@ -51,6 +51,7 @@ $catalog = @(
     [pscustomobject]@{ Name = 'ch_PP-OCRv4_det_infer.onnx';         Kind = 'det';     Languages = @('*') }
     [pscustomobject]@{ Name = 'ch_ppocr_mobile_v2.0_cls_infer.onnx'; Kind = 'cls';     Languages = @('*') }
     [pscustomobject]@{ Name = 'onnxruntime.dll';                     Kind = 'runtime'; Languages = @('*') }
+    [pscustomobject]@{ Name = 'libonnxruntime.dylib';                Kind = 'runtime'; Languages = @('*') }
     [pscustomobject]@{ Name = 'ch_PP-OCRv4_rec_infer.onnx';          Kind = 'rec';     Languages = @('zh', 'en') }
     [pscustomobject]@{ Name = 'ch_PP-OCRv5_rec_mobile.onnx';         Kind = 'rec';     Languages = @('zh', 'zh-Hant', 'en', 'ja') }
     [pscustomobject]@{ Name = 'korean_PP-OCRv5_rec_mobile.onnx';     Kind = 'rec';     Languages = @('ko') }
@@ -71,7 +72,10 @@ $packs = @(
     [pscustomobject]@{ Id = 'thai'; Name = 'ไทย'; Languages = @('th'); Files = @('th_PP-OCRv5_rec_mobile.onnx') }
 )
 
-$runtimeFiles = @('onnxruntime.dll')
+$runtimeLayers = @(
+    [pscustomobject]@{ Platform = 'windows'; Arch = 'x64';   Files = @('onnxruntime.dll') }
+    [pscustomobject]@{ Platform = 'macos';   Arch = 'arm64'; Files = @('libonnxruntime.dylib') }
+)
 $sharedFiles = @('ch_PP-OCRv4_det_infer.onnx', 'ch_ppocr_mobile_v2.0_cls_infer.onnx')
 
 if (-not (Test-Path $FilesDir)) { throw "模型目录不存在：$FilesDir" }
@@ -108,8 +112,16 @@ $packManifest = foreach ($pack in $packs) {
     }
 }
 
-$runtimeSize = ($files | Where-Object { $runtimeFiles -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
 $sharedSize = ($files | Where-Object { $sharedFiles -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
+$runtimeManifest = foreach ($layer in $runtimeLayers) {
+    $total = ($files | Where-Object { $layer.Files -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
+    [ordered]@{
+        platform   = $layer.Platform
+        arch       = $layer.Arch
+        files      = $layer.Files
+        total_size = [int64]$total
+    }
+}
 
 $manifest = [ordered]@{
     schema_version  = 2
@@ -121,8 +133,8 @@ $manifest = [ordered]@{
     version         = $Version
     tag             = $tag
     released_at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    min_app_version = '0.3.5'
-    runtime         = [ordered]@{ files = $runtimeFiles; total_size = [int64]$runtimeSize }
+    min_app_version = '0.4.0'
+    runtime         = @($runtimeManifest)
     shared          = [ordered]@{ files = $sharedFiles; total_size = [int64]$sharedSize }
     packs           = @($packManifest)
     files           = @(

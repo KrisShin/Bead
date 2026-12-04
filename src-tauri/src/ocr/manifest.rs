@@ -29,9 +29,9 @@ pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub tag: String,
-    /// 运行时层（onnxruntime.dll / .dylib），平台相关的筛选在调用方完成。
+    /// 运行时层：旧 v2 是单个对象（只有 Windows dll）；新 v2 是平台数组。
     #[serde(default)]
-    pub runtime: Layer,
+    pub runtime: RuntimeSpec,
     /// 语言无关的共享模型：det + cls。
     #[serde(default)]
     pub shared: Layer,
@@ -42,6 +42,53 @@ pub struct Manifest {
     #[serde(default)]
     pub bundles: Vec<Bundle>,
     pub files: Vec<Asset>,
+}
+
+/// 运行时资产：可以是旧版单层对象，或按平台拆分的数组。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RuntimeSpec {
+    Single(Layer),
+    Platforms(Vec<RuntimeAsset>),
+}
+
+impl Default for RuntimeSpec {
+    fn default() -> Self {
+        Self::Single(Layer::default())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeAsset {
+    pub platform: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub total_size: u64,
+}
+
+impl RuntimeAsset {
+    fn matches(&self, platform: &str, arch: &str) -> bool {
+        self.platform.eq_ignore_ascii_case(platform) && arch_matches(&self.arch, arch)
+    }
+}
+
+pub fn arch_matches(expected: &str, actual: &str) -> bool {
+    let expected = expected.trim().to_ascii_lowercase();
+    let actual = actual.trim().to_ascii_lowercase();
+    expected.is_empty()
+        || expected == "any"
+        || expected == "universal"
+        || expected == actual
+        || matches!(
+            (expected.as_str(), actual.as_str()),
+            ("x64", "x86_64")
+                | ("x86_64", "x64")
+                | ("arm64", "aarch64")
+                | ("aarch64", "arm64")
+        )
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -132,14 +179,6 @@ impl Manifest {
                 })
                 .collect();
         }
-        if self.runtime.files.is_empty() {
-            self.runtime.files = self
-                .files
-                .iter()
-                .filter(|asset| asset.kind == "runtime")
-                .map(|asset| asset.name.clone())
-                .collect();
-        }
         if self.shared.files.is_empty() {
             self.shared.files = self
                 .files
@@ -153,6 +192,32 @@ impl Manifest {
             .iter()
             .map(|asset| (asset.name.clone(), asset.size))
             .collect();
+        match &mut self.runtime {
+            RuntimeSpec::Single(layer) => {
+                if layer.files.is_empty() {
+                    layer.files = self
+                        .files
+                        .iter()
+                        .filter(|asset| asset.kind == "runtime")
+                        .map(|asset| asset.name.clone())
+                        .collect();
+                }
+                layer.total_size = layer
+                    .files
+                    .iter()
+                    .filter_map(|name| sizes.get(name))
+                    .sum();
+            }
+            RuntimeSpec::Platforms(layers) => {
+                for layer in layers {
+                    layer.total_size = layer
+                        .files
+                        .iter()
+                        .filter_map(|name| sizes.get(name))
+                        .sum();
+                }
+            }
+        }
         for pack in &mut self.packs {
             if pack.name.trim().is_empty() {
                 pack.name = pack.id.clone();
@@ -165,13 +230,6 @@ impl Manifest {
                     .sum();
             }
         }
-        self.runtime.total_size = self
-            .runtime
-            .files
-            .iter()
-            .filter_map(|name| self.asset(name))
-            .map(|asset| asset.size)
-            .sum();
         self.shared.total_size = self
             .shared
             .files
@@ -186,7 +244,7 @@ impl Manifest {
         if self.schema_version == 0
             || self.version.trim().is_empty()
             || self.files.is_empty()
-            || self.runtime.files.is_empty()
+            || self.runtime_all_files().is_empty()
             || self.packs.is_empty()
         {
             return false;
@@ -204,8 +262,7 @@ impl Manifest {
         if !["det", "cls"].iter().all(|kind| self.asset(kind).is_some()) {
             return false;
         }
-        self.runtime
-            .files
+        self.runtime_all_files()
             .iter()
             .chain(self.shared.files.iter())
             .chain(self.packs.iter().flat_map(|pack| pack.files.iter()))
@@ -222,6 +279,46 @@ impl Manifest {
 
     pub fn asset_named(&self, name: &str) -> Option<&Asset> {
         self.files.iter().find(|file| file.name == name)
+    }
+
+    /// 当前平台的运行时文件；没有匹配项时返回空（内置 OCR 不可用）。
+    pub fn runtime_files(&self) -> Vec<String> {
+        self.runtime_files_for(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    pub fn runtime_size(&self) -> u64 {
+        self.runtime_files()
+            .iter()
+            .filter_map(|name| self.asset_named(name))
+            .map(|asset| asset.size)
+            .sum()
+    }
+
+    fn runtime_files_for(&self, platform: &str, arch: &str) -> Vec<String> {
+        match &self.runtime {
+            // 旧版单层运行时只描述 Windows dll；其他平台不能误用。
+            RuntimeSpec::Single(layer) => {
+                if platform.eq_ignore_ascii_case("windows") {
+                    layer.files.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+            RuntimeSpec::Platforms(layers) => layers
+                .iter()
+                .find(|layer| layer.matches(platform, arch))
+                .map(|layer| layer.files.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn runtime_all_files(&self) -> Vec<String> {
+        match &self.runtime {
+            RuntimeSpec::Single(layer) => layer.files.clone(),
+            RuntimeSpec::Platforms(layers) => {
+                layers.iter().flat_map(|layer| layer.files.iter().cloned()).collect()
+            }
+        }
     }
 
     pub fn pack(&self, id: &str) -> Option<&Pack> {
@@ -245,10 +342,9 @@ impl Manifest {
 
     /// 指定语言包需要的全部资产（运行时 + 共享 + 各包），去重后保持声明顺序。
     pub fn assets_for(&self, pack_ids: &[String]) -> Vec<Asset> {
+        let runtime = self.runtime_files();
         let mut names = BTreeSet::new();
-        for name in self
-            .runtime
-            .files
+        for name in runtime
             .iter()
             .chain(self.shared.files.iter())
             .chain(
@@ -309,6 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn runtime_assets_are_selected_by_platform() {
+        let manifest = Manifest::builtin();
+        assert_eq!(
+            manifest.runtime_files_for("windows", "x86_64"),
+            vec!["onnxruntime.dll"]
+        );
+        assert_eq!(
+            manifest.runtime_files_for("macos", "aarch64"),
+            vec!["libonnxruntime.dylib"]
+        );
+        assert!(manifest.runtime_files_for("linux", "x86_64").is_empty());
+    }
+
+    #[test]
+    fn arch_aliases_match_x64_and_arm64_spellings() {
+        assert!(arch_matches("x64", "x86_64"));
+        assert!(arch_matches("arm64", "aarch64"));
+        assert!(arch_matches("universal", "aarch64"));
+        assert!(arch_matches("", "x86_64"));
+        assert!(!arch_matches("arm64", "x86_64"));
+    }
+
+    #[test]
     fn a_v1_manifest_is_normalized_into_runtime_shared_and_packs() {
         let v1 = r#"{
             "schema_version": 1,
@@ -322,7 +441,7 @@ mod tests {
             ]
         }"#;
         let manifest = Manifest::parse(v1).expect("v1 应可迁移");
-        assert_eq!(manifest.runtime.files, vec!["rt.dll"]);
+        assert_eq!(manifest.runtime_files(), vec!["rt.dll"]);
         assert_eq!(manifest.shared.files.len(), 2);
         assert_eq!(manifest.packs[0].id, "zh_en");
         assert_eq!(manifest.total_size_for(&["zh_en".into()]), 40);

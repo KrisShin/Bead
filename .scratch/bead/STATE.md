@@ -89,6 +89,8 @@
 - **D53** 朗读改为纯本地（2026-12-04，业主指令）：只使用系统已安装的语音包；没有对应音色的卡片**不显示朗读按钮**，`speak_card` / `speak_text` 对该语言直接返回 `unavailable`，不再回退到百度/Google。`SpeechService` 移除在线 manager；`bead-providers` 的在线 TTS 代码保留并有测试，但主程序不再装配。设置页隐私文案改为“朗读只使用本机语音包，不联网”。
 - **D54** OCR 清单 v2 与多语言包（2026-12-04，0.4.0）：资产分三层——`runtime`（onnxruntime）、`shared`（det + cls）、`packs`（每种/组语言一个 rec）。语言包：`cjk`（中英日繁）、`zh_en`（旧 v4 兼容）、`ko`、`latin`（德法西葡意印尼荷土越）、`eslav`（俄乌）、`arabic`、`thai`。下载器只拉“运行时 + 共享 + 勾选包”；已安装目录直接补装，不重复下载。引擎按卡语言选包，未装则回退系统 OCR。v5 rec 模型已镜像到 ModelScope `KrisShin/Bead-OCR`（master `24a00ca`，LFS），清单首源为自有仓库，RapidOCR `v3.10.0` 保留兜底；SHA256 固定，模型内嵌 `character` 字典。实测：v5 cjk 识别截图中的中/英/日文本；latin 包识别 `Benutzerhandbuch` / `Guten Morgen` 正确；cjk 从自有仓库下载 41MB、8.18s 通过。
 
+- **D55** macOS M1 预览（2026-12-04）：OCR 运行时改为平台数组（windows-x64 dll / macos-arm64 dylib），模型与清单已上传 ModelScope（master 5ca5f94）；mac 剪贴板图片走 Tauri clipboard-manager（arboard RGBA→BGRA），本地朗读用 `say -v ?` / `say -f`，系统 OCR 在 M1 返回 None 并在 UI 置灰，划词与快捷键继续明确不可用；Accessory 策略隐藏 Dock、托盘用模板图标、启动日志落 `~/Library/Logs/Bead`。CI 增加 macos-14 `cargo check -p bead --all-targets`。**本机无 mac，运行时未验证。**
+
 ## Facts (Stage 1 实测 / 查证)
 
 - 2026-11-05 本机网络实测：`translate.googleapis.com/translate_a/single` **超时不可达**；`libretranslate.com/translate` 返回 Cloudflare HTML 挑战页不可用；`api.mymemory.translated.net/get` **零密钥可用**（`你好世界` → `Hello world`）；`cn.bing.com/translator` / `ttranslatev3` / `fanyi.youdao.com` / `fanyi.baidu.com` 均 200；`open.bigmodel.cn/api/paas/v4/chat/completions` 返回 401（可达、需 key）；`api-free.deepl.com` 返回 403（需 key）。**结论：国内网络下「零配置且稳定」的翻译源不成立，免 key 源只能作为尽力而为的默认，稳定源必须用户自备免费 key。**

@@ -36,7 +36,12 @@ const INTER_THREADS: usize = 1;
 
 const DET_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 const CLS_NAME: &str = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
+#[cfg(windows)]
 const RUNTIME_NAME: &str = "onnxruntime.dll";
+#[cfg(target_os = "macos")]
+const RUNTIME_NAME: &str = "libonnxruntime.dylib";
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const RUNTIME_NAME: &str = "libonnxruntime.so";
 
 /// 检测输入最长边；PP-OCRv4 的默认值。
 const DET_LIMIT: usize = 960;
@@ -70,7 +75,7 @@ impl Engine {
     pub fn load(dir: &Path, rec_name: &str) -> Result<Self, String> {
         let runtime = dir.join(RUNTIME_NAME);
         if !runtime.is_file() {
-            return Err("缺少 onnxruntime.dll".into());
+            return Err(format!("缺少 {RUNTIME_NAME}"));
         }
         let environment = environment(&runtime)?;
         let det = session(&environment, &dir.join(DET_NAME))?;

@@ -515,6 +515,10 @@ P0 在线朗读（1 轮）
 
 ### 4.2 M1 — 能启动、能用的最小闭环
 
+> **进度（2026-12-04）**：代码与 CI 已落地：平台 runtime 分包（macOS arm64 dylib 已上传 ModelScope）、
+> 剪贴板图片 OCR、`say` 本地朗读、Accessory/模板托盘、日志路径、macos-14 `cargo check`。
+> 本机无 mac，尚未实机验证；划词、系统 OCR、universal/Intel 构建仍未做。
+
 **构建与 CI**
 
 - [ ] `.github/workflows/test.yml` 增加 macOS job：

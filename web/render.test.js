@@ -356,7 +356,8 @@ describe('board rendering', () => {
       languagesOpen: true,
       settings: { selection_enabled: true, selection_anchor_supported: false },
     });
-    expect(unsupported).toContain('当前平台不支持划词图标');
+    expect(unsupported).toContain('当前平台暂不支持划词取词');
+    expect(unsupported).toMatch(/data-setting="selection_enabled"[^>]*disabled/);
   });
 
   it('surfaces a failed selection watcher instead of silently doing nothing', () => {

@@ -46,7 +46,7 @@ SHA256SUMS 两边通用）；国内网络走 Gitee 更快。**Gitee 只保留最
   zip 目录形态可直接使用，无需安装。换机、拔副屏或改缩放后胶囊若跑丢，托盘菜单「显示」
   会把它拉回可见区；启动失败或窗口异常会写 `%LOCALAPPDATA%\Bead\startup.log`
   （只含版本、显示器几何与失败阶段，不含选中文本或密钥）。
-- **macOS**：适配中，完成后会在 GitHub Releases 发布。
+- **macOS**：M1 预览适配中（CI 构建，未实机验证），完成后会在 GitHub Releases 发布。
 - **Linux**：适配中，完成后会在 GitHub Releases 发布。
 
 ## 从源码构建

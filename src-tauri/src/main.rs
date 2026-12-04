@@ -200,7 +200,7 @@ fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<Hotk
                     // 热键是 OCR 的两个入口之一：剪贴板里有截图就先 OCR，没有图才走原有取词路径。
                     // 有图时不回落到划词：划词会模拟 Ctrl+C 覆盖掉用户刚截的图。
                     // OCR 本身耗时，丢到工作线程，不堵热键消息循环。
-                    if clipboard_ocr::clipboard_has_image() {
+                    if clipboard_ocr::clipboard_has_image(&app) {
                         let app_for_hotkey = app.clone();
                         std::thread::spawn(move || {
                             let Some(text) = recognize_clipboard_text(&app_for_hotkey, None) else {
@@ -334,7 +334,7 @@ return;
 /// `from_hotkey` 为真时沿用划词路径的「自动展开 + 移交焦点」；
 /// 面板主动打开路径要求仍处于展开态才落卡——OCR 完成前用户若已收起面板，
 /// 结果直接丢弃，不把面板重新弹出来。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
     if text.trim().is_empty() {
         return;
@@ -359,8 +359,11 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
             .lock()
             .expect("hover state poisoned")
             .transition(HoverEvent::SelectionCaptured);
-        record_focus_return(app, state.inner());
-        focus_main_panel(app);
+        #[cfg(windows)]
+        {
+            record_focus_return(app, state.inner());
+            focus_main_panel(app);
+        }
     }
     let engine = engine_fingerprint(
         &state.provider_config.lock().expect("provider config poisoned"),
@@ -385,7 +388,7 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
 
 /// 面板主动打开时读不到文本：转到剪贴板截图 OCR。独立线程执行，
 /// 展开动画与 UI 不被识别耗时拖住；任何失败都静默结束。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn spawn_panel_ocr(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Some(text) = recognize_clipboard_text(&app, None) else {
@@ -1205,7 +1208,7 @@ fn snapshot(state: &AppState) -> StateView {
             autostart_enabled: settings.autostart_enabled,
             ocr_engine: settings.ocr_engine.clone(),
             ocr_effective_engine: effective_ocr_engine(state, &settings),
-            ocr_bundled_supported: cfg!(windows),
+            ocr_bundled_supported: ocr::bundled_supported(),
             ocr_installed: state.ocr.installed(),
             ocr_version: state.ocr.version(),
             ocr_total_size: state.ocr.total_size(),
@@ -1233,7 +1236,7 @@ fn snapshot(state: &AppState) -> StateView {
 /// 实际生效的 OCR 引擎：只有「选了内置 + 已安装 + 平台支持」才真正用内置，
 /// 其余情况都会落到系统 OCR，设置页展示的是这个值而不是用户选择。
 fn effective_ocr_engine(state: &AppState, settings: &settings::AppSettings) -> String {
-    if settings.ocr_engine == ocr::ENGINE_BUNDLED && cfg!(windows) && state.ocr.installed() {
+    if settings.ocr_engine == ocr::ENGINE_BUNDLED && ocr::bundled_supported() && state.ocr.installed() {
         ocr::ENGINE_BUNDLED.into()
     } else {
         ocr::ENGINE_SYSTEM.into()
@@ -1267,9 +1270,9 @@ impl From<ocr::download::Progress> for OcrProgressView {
 }
 
 /// OCR 统一入口：先试内置引擎，未安装 / 加载失败 / 识别失败都静默回退系统 OCR。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) -> Option<String> {
-    let bitmap = clipboard_ocr::clipboard_bitmap()?;
+    let bitmap = clipboard_ocr::clipboard_bitmap(app)?;
     let state = app.state::<AppState>();
     let use_bundled = state
         .settings
@@ -1295,8 +1298,8 @@ fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) 
     clipboard_ocr::recognize_bitmap_system(&bitmap, language_tag)
 }
 
-/// 非 Windows 平台尚未接入剪贴板取图；保持命令可编译，返回空由前端走内联状态。
-#[cfg(not(windows))]
+/// 其他平台尚未接入剪贴板取图；保持命令可编译，返回空由前端走内联状态。
+#[cfg(not(any(windows, target_os = "macos")))]
 fn recognize_clipboard_text(_app: &tauri::AppHandle, _language_tag: Option<&str>) -> Option<String> {
     None
 }
@@ -2543,7 +2546,7 @@ fn consume(actions: Vec<HoverAction>, app: &tauri::AppHandle, state: &AppState, 
                 let Some(text) = text else {
                     // 剪贴板没有文本时不静默结束：用户可能刚用截图工具把图放进了剪贴板，
                     // 转到系统 OCR 再试一次（只读剪贴板，不截图）。
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     spawn_panel_ocr(app.clone());
                     continue;
                 };
@@ -3564,6 +3567,7 @@ fn restore_focus(_app: &tauri::AppHandle, _state: &AppState) {}
 /// `focus_main_panel` 把焦点交给主面板，之后面板不再受「窗口失焦」收起逻辑影响。
 /// 文本可能是 UIA 快照，也可能来自 UIA 失败后的剪贴板兜底（兜底已在检测阶段
 /// 恢复剪贴板），**点击本身不读写剪贴板**。
+#[cfg(windows)]
 #[tauri::command]
 fn anchor_click(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Option<StateView> {
     #[cfg(windows)]
@@ -3661,6 +3665,15 @@ fn anchor_click(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Opt
     Some(view)
 }
 
+#[cfg(not(windows))]
+#[tauri::command]
+fn anchor_click(
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, AppState>,
+) -> Option<StateView> {
+    None
+}
+
 #[derive(Serialize, Default)]
 struct SelectionCountersView {
     gesture_candidates: u64,
@@ -3710,6 +3723,7 @@ fn hover_code(state: HoverState) -> &'static str {
 }
 
 /// 排障入口：连续触发划词后调用它，对照计数即可定位断点。
+#[cfg(windows)]
 #[tauri::command]
 fn selection_debug_state(
     app: tauri::AppHandle,
@@ -3789,6 +3803,16 @@ mod startup_log {
     use std::path::PathBuf;
 
     pub fn path() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Logs")
+                    .join("Bead")
+                    .join("startup.log");
+            }
+        }
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -4038,9 +4062,17 @@ fn main() {
             panel_frame
         ])
         .setup(move |app| {
+            // macOS 悬浮工具不占 Dock：Accessory 策略下只有托盘与悬浮窗。
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // 初始就是胶囊大小：先剥掉 Windows 非客户区边框，再定尺寸与位置并显示，
             // 避免大窗口与系统边框在默认位置闪一下。
             let window = app.get_webview_window("main").expect("main window exists");
+            #[cfg(target_os = "macos")]
+            {
+                // 切 Space / 全屏应用时悬浮窗仍可见；失败不阻塞启动。
+                let _ = window.set_visible_on_all_workspaces(true);
+            }
             strip_nc_frame(&window);
             if let Err(error) =
                 window.set_size(LogicalSize::new(CAPSULE_WINDOW_WIDTH, CAPSULE_WINDOW_HEIGHT))
@@ -4059,7 +4091,7 @@ fn main() {
                 startup_log::line(&format!("show_failed: {error}"));
             }
             log_startup_displays(&window, "startup");
-            // 预热系统语音列表：首次点朗读不必等 PowerShell 枚举；后续按 TTL 刷新。
+            // 预热系统语音列表：首次点朗读不必等系统枚举；后续按 TTL 刷新。
             let warm = app.handle().clone();
             std::thread::spawn(move || {
                 let state = warm.state::<AppState>();
@@ -4311,6 +4343,11 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         .tooltip("Bead · 悬停即译 · TopUtils");
     if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
         tray = tray.icon(icon);
+    }
+    // 菜单栏图标用模板模式，跟随系统深/浅色自动反色；彩色图标在 mac 菜单栏会很突兀。
+    #[cfg(target_os = "macos")]
+    {
+        tray = tray.icon_as_template(true);
     }
     tray.on_menu_event(|app, event| {
         let window = app.get_webview_window("main");
