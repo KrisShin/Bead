@@ -4132,7 +4132,7 @@ fn main() {
             anchor_epoch: AtomicU64::new(0),
             anchor_ready: AtomicBool::new(false),
             keyboard_fallback: Arc::new(AtomicBool::new(false)),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hotkey: Mutex::new(None),
             hotkey_error: Mutex::new(None),
             #[cfg(windows)]

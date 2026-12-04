@@ -83,6 +83,10 @@ extern "C" {
         attribute: CFStringRef,
         value: *mut CFTypeRef,
     ) -> OSStatus;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
     fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
     fn CGEventCreateKeyboardEvent(
         source: *const c_void,
