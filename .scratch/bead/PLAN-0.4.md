@@ -515,9 +515,11 @@ P0 在线朗读（1 轮）
 
 ### 4.2 M1 — 能启动、能用的最小闭环
 
-> **进度（2026-12-04）**：代码与 CI 已落地：平台 runtime 分包（macOS arm64 dylib 已上传 ModelScope）、
-> 剪贴板图片 OCR、`say` 本地朗读、Accessory/模板托盘、日志路径、macos-14 `cargo check`。
-> 本机无 mac，尚未实机验证；划词、系统 OCR、universal/Intel 构建仍未做。
+> **进度（2026-12-04）**：M1 + M2 代码已落地：平台 runtime 分包（macOS arm64 / Intel x64、
+> Linux x64 三套运行时）、剪贴板图片 OCR、`say` 本地朗读、Accessory/模板托盘、日志路径、
+> Carbon 全局热键 + Accessibility 选区取词（Cmd+C 兜底）、macos-14 与 ubuntu-24.04 `cargo check`。
+> 本机无 mac / Linux，尚未实机验证；自动选区图标、macOS 系统 OCR、预览发布工作流仍未做。
+> Intel 运行时为 ONNX Runtime 1.23.2（上游最后一个 x86_64 版本），`ort` api 级别因此降到 23。
 
 **构建与 CI**
 

@@ -19,7 +19,17 @@
   也不回退到百度/Google 在线朗读。设置页隐私文案改为“只使用本机语音包，不联网”。
 - **macOS M1（预览，未实机验证）**：OCR runtime 按平台拆分，新增 macOS arm64
   `libonnxruntime.dylib`；剪贴板图片读图接入、本地朗读改用 `say`、Accessory 策略与
-  模板托盘图标、启动日志落到 `~/Library/Logs/Bead`；划词与系统 OCR 暂不可用。
+  模板托盘图标、启动日志落到 `~/Library/Logs/Bead`。
+- **macOS M2（预览，未实机验证）**：快捷键取词接入 Carbon 全局热键 + Accessibility
+  读取选区；目标控件不暴露 AX 文本时回退模拟 Cmd+C 并恢复剪贴板；未授予辅助功能权限时
+  设置页明确提示并引导到系统设置。自动选区图标与系统 OCR 仍未接入，设置页如实标注。
+- **macOS Intel**：新增 `libonnxruntime-x86_64.dylib`（ONNX Runtime 1.23.2，Intel Mac
+  上游最后一个版本）；`ort` 的 api 级别从 31 降到 23 以兼容该运行时，推理链路只用到
+  1.17 已有的 Session/Value。macOS arm64 与 Windows 继续使用 1.31.1。
+- **Linux（预览，未实机验证）**：新增 Linux x86_64 运行时 `libonnxruntime.so`，剪贴板
+  图片读图与内置 OCR 接入；全局热键/划词、本地朗读暂未接入，设置页如实禁用；
+  托盘初始化失败不再导致启动失败（日志记录后继续运行）；启动日志落到
+  `$XDG_STATE_HOME/Bead`（或 `~/.local/state/Bead`）。
 - **OCR 多语言与分包**：清单升级到 v2，资产分为「运行时 + 共享 det/cls + 语言包」。
   语言包支持 `cjk`（中/英/日/繁）、`ko`、`latin`（德/法/西/葡/意/印尼/荷/土/越）、
   `eslav`（俄/乌）、`arabic`、`thai`；旧的 `zh_en` 包保留给已安装用户。
