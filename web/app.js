@@ -889,9 +889,12 @@ function applySpeechUi() {
     const button = card.querySelector('[data-action="speak"]');
     if (!button) continue;
     const playing = speakingLang === lang;
+    // 只显示本机有语音包的语言：能力未知或没有本地音色时隐藏按钮，不走在线朗读。
+    const hasLocalVoice = !!capability && capability.enabled && capability.backend === 'local';
+    button.hidden = !hasLocalVoice;
+    button.disabled = !hasLocalVoice;
     button.classList.toggle('is-speaking', playing);
-    button.classList.toggle('is-online', !!capability && capability.backend === 'online');
-    button.disabled = !!capability && !capability.enabled;
+    button.classList.toggle('is-online', false);
     button.title = playing ? t('speech.stop') : capability?.reason || t('speech.read');
     button.setAttribute('aria-pressed', playing ? 'true' : 'false');
   }
@@ -1186,8 +1189,15 @@ root.addEventListener('click', (event) => {
     case 'check-updates':
       send('check_updates');
       break;
-    case 'ocr-install':
-      send('ocr_install');
+    case 'ocr-install': {
+      const packs = [...boardHost.querySelectorAll('[data-ocr-pack]:checked')].map(
+        (input) => input.dataset.ocrPack,
+      );
+      if (packs.length) send('ocr_install', { packs });
+      break;
+    }
+    case 'ocr-remove-pack':
+      send('ocr_remove_pack', { pack: button.dataset.pack });
       break;
     case 'ocr-remove':
       send('ocr_remove');

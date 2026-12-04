@@ -38,7 +38,7 @@ use bead_core::{
     check_for_update, choose_voice, complete_translations, ApplyOutcome, ChainConfig, Clock,
     CommitOutcome, HeuristicDetector, HoverAction, HoverEvent, HoverState, HoverStateMachine, Lang,
     LanguagePool, ProviderChain, SensitiveFilter, SensitiveVerdict, SlotStatus,
-    SpeechError, SpeechManager, SpeechProfile, SyncCoordinator, SyncPlan, UpdateStatus, VoiceInfo,
+    SyncCoordinator, SyncPlan, UpdateStatus, VoiceInfo,
 };
 use bead_providers::{build_translator, list_models, Engine, GitHubReleaseFetcher, ProviderConfig, UreqTransport};
 use serde::Serialize;
@@ -703,7 +703,7 @@ struct SpeechCapabilityView {
 #[derive(Serialize, Clone)]
 struct SpeechCapabilitiesView {
     languages: Vec<SpeechCapabilityView>,
-    /// 枚举系统语音失败时如实回传；此时「本地/在线」判断只能标成未知或在线。
+    /// 枚举系统语音失败时如实回传；此时无法确认哪些语言有本地音色。
     voice_error: Option<String>,
 }
 
@@ -733,17 +733,19 @@ struct ActiveSpeech {
 
 /// 全进程唯一的朗读控制器。文档/翻译同步链完全不知道它存在：
 /// 只读一次卡片文本，之后所有状态都在这里，不写回 `Document`、不递增翻译代次、
-/// 不参与面板动画。`latest-wins` 由 ticket 保证；晚到的在线结果按 ticket 丢弃。
+/// 不参与面板动画。`latest-wins` 由 ticket 保证。
+///
+/// 2026-12-04 起只使用系统本地语音：没有音色的语言不显示朗读按钮，
+/// 也不再回退到在线 TTS。
 struct SpeechService {
     ticket: AtomicU64,
     active: Mutex<Option<ActiveSpeech>>,
     voices: Mutex<VoiceCache>,
     status: Mutex<SpeechView>,
-    manager: SpeechManager<bead_providers::OnlineTtsChain>,
 }
 
 impl SpeechService {
-    fn new(manager: SpeechManager<bead_providers::OnlineTtsChain>) -> Self {
+    fn new() -> Self {
         Self {
             ticket: AtomicU64::new(0),
             active: Mutex::new(None),
@@ -752,7 +754,6 @@ impl SpeechService {
                 phase: "idle".into(),
                 ..Default::default()
             }),
-            manager,
         }
     }
 
@@ -1091,14 +1092,29 @@ struct SettingsView {
     ocr_engine: String,
     /// 实际生效的引擎：选择 bundled 但未安装 / 加载失败时为 `system`。
     ocr_effective_engine: String,
-    /// 当前平台是否支持内置引擎（只有 Windows 实现了剪贴板取图）。
+    /// 当前平台是否支持内置引擎（Windows 已实现剪贴板取图）。
     ocr_bundled_supported: bool,
     ocr_installed: bool,
     ocr_version: String,
+    /// 默认安装（运行时 + 共享 + 默认语言包）的体积。
     ocr_total_size: u64,
+    /// 运行时 + 共享模型的体积。
+    ocr_runtime_size: u64,
+    ocr_runtime_installed: bool,
+    /// 语言包列表与安装状态。
+    ocr_packs: Vec<OcrPackView>,
     ocr_busy: bool,
     /// 安装/加载失败原因：只在设置页内联显示，不弹提示。
     ocr_error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct OcrPackView {
+    id: String,
+    name: String,
+    languages: Vec<String>,
+    installed: bool,
+    size: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -1193,6 +1209,20 @@ fn snapshot(state: &AppState) -> StateView {
             ocr_installed: state.ocr.installed(),
             ocr_version: state.ocr.version(),
             ocr_total_size: state.ocr.total_size(),
+            ocr_runtime_size: state.ocr.runtime_size(),
+            ocr_runtime_installed: state.ocr.runtime_installed(),
+            ocr_packs: state
+                .ocr
+                .pack_status()
+                .into_iter()
+                .map(|pack| OcrPackView {
+                    id: pack.id,
+                    name: pack.name,
+                    languages: pack.languages,
+                    installed: pack.installed,
+                    size: pack.size,
+                })
+                .collect(),
             ocr_busy: state.ocr.busy(),
             ocr_error: state.ocr.last_error(),
         },
@@ -1263,6 +1293,12 @@ fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) 
         }
     }
     clipboard_ocr::recognize_bitmap_system(&bitmap, language_tag)
+}
+
+/// 非 Windows 平台尚未接入剪贴板取图；保持命令可编译，返回空由前端走内联状态。
+#[cfg(not(windows))]
+fn recognize_clipboard_text(_app: &tauri::AppHandle, _language_tag: Option<&str>) -> Option<String> {
+    None
 }
 
 /// 展开会话的历史回填门闩：展开态置真，离开面板（收起 / 胶囊 / 待展开）即复位。
@@ -1381,6 +1417,8 @@ async fn speak_text(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
 const SPEECH_RATE: f64 = 1.0;
 /// 朗读音量固定 100%，音量大头交给系统音量；设置页已移除调整项。
 const SPEECH_VOLUME: u8 = 100;
+/// 没有本地语音包时的统一提示；按钮在前端已隐藏，这里只兜底旧入口。
+const NO_LOCAL_VOICE: &str = "该语言没有安装本地语音包";
 
 /// 朗读的实际执行路径。空文本在 `begin` 之前返回，避免无意义地抢占正在播放的卡片。
 async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakResult {
@@ -1472,111 +1510,21 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
             }
         }
         None => {
-            {
-                let state = app.state::<AppState>();
-                state.speech.resolving(&app, ticket, &lang);
-            }
-            let profile = SpeechProfile::online();
-            let handle = app.clone();
-            let request_lang = lang.clone();
-            let request_text = text.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                let state = handle.state::<AppState>();
-                state
-                    .speech
-                    .manager
-                    .request(&Lang::new(&request_lang), &request_text, &profile)
-            })
-            .await;
-
+            // 只使用本机语音包：没有音色就不朗读，也不再把文本发往在线服务。
+            // 前端已隐藏这类卡片的朗读按钮；这里兜底处理键盘/旧入口。
             let state = app.state::<AppState>();
-            match result {
-                Ok(Ok(path)) => {
-                    if !state.speech.is_current(ticket) {
-                        return speak_error_result(
-                            ticket,
-                            &lang,
-                            "online",
-                            "cancelled",
-                            String::new(),
-                            Some("superseded"),
-                        );
-                    }
-                    state.speech.playing(&app, ticket, &lang, "online");
-                    SpeakResult {
-                        kind: "file".into(),
-                        ticket,
-                        lang,
-                        backend: "online".into(),
-                        url: path.to_string_lossy().to_string(),
-                        error: None,
-                        reason: None,
-                    }
-                }
-                Ok(Err(error)) => {
-                    let message = speech_error_message(&error);
-                    state
-                        .speech
-                        .fail(&app, ticket, &lang, "online", message.clone());
-                    speak_error_result(
-                        ticket,
-                        &lang,
-                        "online",
-                        "error",
-                        message,
-                        Some("online_failed"),
-                    )
-                }
-                Err(error) => {
-                    let message = format!("在线朗读任务失败：{error}");
-                    state
-                        .speech
-                        .fail(&app, ticket, &lang, "online", message.clone());
-                    speak_error_result(
-                        ticket,
-                        &lang,
-                        "online",
-                        "error",
-                        message,
-                        Some("online_failed"),
-                    )
-                }
-            }
+            state
+                .speech
+                .fail(&app, ticket, &lang, "none", NO_LOCAL_VOICE.into());
+            speak_error_result(
+                ticket,
+                &lang,
+                "none",
+                "unavailable",
+                NO_LOCAL_VOICE.into(),
+                Some("no_local_voice"),
+            )
         }
-    }
-}
-
-fn speech_error_message(error: &SpeechError) -> String {
-    match error {
-        SpeechError::OnlineFailed(message) => {
-            // 在线失败最常见的原因是当前网络访问不到源；给一条用户能执行的下一步，
-            // 而不是只报“网络错误”。没有可用在线源的语言也应引导去装系统语音包。
-            if message.contains("语音包") {
-                format!("在线朗读失败：{message}")
-            } else {
-                format!("在线朗读失败：{message}。可在系统设置安装该语言语音包后重试。")
-            }
-        }
-        SpeechError::OfflineFailed(message) => format!("本机朗读失败：{message}"),
-    }
-}
-
-#[cfg(test)]
-mod speech_message_tests {
-    use super::*;
-
-    #[test]
-    fn an_unreachable_online_source_suggests_installing_a_system_voice() {
-        let message = speech_error_message(&SpeechError::OnlineFailed("网络不可达".into()));
-        assert!(message.contains("语音包"), "{message}");
-    }
-
-    #[test]
-    fn an_already_actionable_message_is_not_duplicated() {
-        let message = speech_error_message(&SpeechError::OnlineFailed(
-            "当前无可用朗读源；可在系统设置安装该语言语音包".into(),
-        ));
-        assert_eq!(message.matches("语音包").count(), 1, "{message}");
     }
 }
 
@@ -1663,25 +1611,13 @@ async fn speech_capabilities(app: tauri::AppHandle) -> SpeechCapabilitiesView {
                     backend: "local".into(),
                     reason: Some(format!("本机音色：{}", voice.id)),
                 }
-            } else if bead_providers::OnlineTtsChain::supports(&language) {
-                // 缺音色时固定在线兜底（设置页已移除该开关）。
-                SpeechCapabilityView {
-                    lang,
-                    enabled: true,
-                    backend: "online".into(),
-                    reason: Some(
-                        "未安装该语言语音，将使用在线朗读（文本会发送到在线服务）".into(),
-                    ),
-                }
             } else {
-                // 没有本地音色、也没有在线源：如实置灰，不让用户点了才失败。
+                // 只使用本机语音包：没有音色的语言不显示朗读按钮，也不走在线朗读。
                 SpeechCapabilityView {
                     lang,
                     enabled: false,
                     backend: "none".into(),
-                    reason: Some(
-                        "当前无可用朗读源；可在系统设置安装该语言语音包".into(),
-                    ),
+                    reason: Some(NO_LOCAL_VOICE.into()),
                 }
             }
         })
@@ -2975,17 +2911,36 @@ fn commit_edit(
     snapshot(state.inner())
 }
 
-/// 卡片内粘贴图片的 OCR：只按卡片语言建引擎（中文 → zh-Hans，英文 → en-US），
+/// 卡片语言 → 系统 OCR 的 BCP-47 标签。内置包没覆盖该语言时回退系统 OCR。
+fn system_ocr_tag(lang: &str) -> Option<&'static str> {
+    match lang {
+        "zh" => Some("zh-Hans"),
+        "en" => Some("en-US"),
+        "ja" => Some("ja-JP"),
+        "ko" => Some("ko-KR"),
+        "fr" => Some("fr-FR"),
+        "de" => Some("de-DE"),
+        "es" => Some("es-ES"),
+        "ru" => Some("ru-RU"),
+        "pt" => Some("pt-BR"),
+        "it" => Some("it-IT"),
+        "ar" => Some("ar-SA"),
+        "th" => Some("th-TH"),
+        "vi" => Some("vi-VN"),
+        "id" => Some("id-ID"),
+        "nl" => Some("nl-NL"),
+        "tr" => Some("tr-TR"),
+        _ => None,
+    }
+}
+
+/// 卡片内粘贴图片的 OCR：按卡片语言选择内置语言包；没有对应包时回退系统 OCR。
 /// 不遍历可用语言、不碰文档；文本回前端后由前端走 `commit_edit` 落成该卡权威源。
 /// 独立线程执行，避免 OCR 耗时堵住 IPC 线程。
 #[tauri::command(rename_all = "snake_case")]
 async fn ocr_clipboard_image_for_lang(app: tauri::AppHandle, lang: String) -> Option<String> {
-    let language_tag = match lang.as_str() {
-        "zh" => "zh-Hans",
-        "en" => "en-US",
-        _ => return None,
-    };
-    tauri::async_runtime::spawn_blocking(move || recognize_clipboard_text(&app, Some(language_tag)))
+    let language_tag = system_ocr_tag(&lang);
+    tauri::async_runtime::spawn_blocking(move || recognize_clipboard_text(&app, language_tag))
         .await
         .ok()
         .flatten()
@@ -3005,23 +2960,36 @@ fn set_ocr_engine(engine: String, state: tauri::State<'_, AppState>) -> StateVie
     snapshot(state.inner())
 }
 
-/// 安装内置 OCR：后台线程下载 + 逐文件校验，进度通过 `ocr-progress` 事件回传。
+/// 安装内置 OCR：只下载运行时 + 共享模型 + `packs` 选中的语言包。
+/// 后台线程下载 + 逐文件校验，进度通过 `ocr-progress` 事件回传。
 /// 重复点击直接返回当前状态；失败原因只写进设置页内联状态，不弹提示。
 #[tauri::command]
-fn ocr_install(app: tauri::AppHandle) -> StateView {
+fn ocr_install(app: tauri::AppHandle, packs: Vec<String>) -> StateView {
     if app.state::<AppState>().ocr.busy() {
         return snapshot(app.state::<AppState>().inner());
     }
+    let packs = if packs.is_empty() {
+        vec!["cjk".to_string()]
+    } else {
+        packs
+    };
     let handle = app.clone();
     std::thread::spawn(move || {
         let state = handle.state::<AppState>();
         let emitter = handle.clone();
-        let _ = state.ocr.install_blocking(|progress| {
+        let _ = state.ocr.install_blocking(packs, |progress| {
             let _ = emitter.emit("ocr-progress", OcrProgressView::from(progress));
         });
         let _ = handle.emit("state", snapshot(state.inner()));
     });
     snapshot(app.state::<AppState>().inner())
+}
+
+/// 删除单个语言包；运行时、共享模型与其他包保留。
+#[tauri::command]
+fn ocr_remove_pack(pack: String, state: tauri::State<'_, AppState>) -> StateView {
+    state.ocr.remove_pack(&pack);
+    snapshot(state.inner())
 }
 
 /// 删除内置 OCR 资产：卸载引擎句柄、清空错误，回退系统 OCR。
@@ -4013,10 +3981,7 @@ fn main() {
             settings: Mutex::new(settings::AppSettings::default()),
             settings_dir: Mutex::new(None),
             history: Mutex::new(history::TranslationHistory::empty(history::DEFAULT_CAPACITY)),
-            speech: SpeechService::new(SpeechManager::new(
-                bead_providers::OnlineTtsChain::default(),
-                std::env::temp_dir().join("bead-tts"),
-            )),
+            speech: SpeechService::new(),
             ocr: ocr::Manager::default(),
             update_latest: Mutex::new(None),
             translation_epoch: AtomicU64::new(0),
@@ -4054,6 +4019,7 @@ fn main() {
             ocr_clipboard_image_for_lang,
             set_ocr_engine,
             ocr_install,
+            ocr_remove_pack,
             ocr_remove,
             edit_start,
             edit_end,

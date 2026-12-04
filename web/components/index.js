@@ -39,8 +39,8 @@ export function HeadButton({ action, iconName, label, title, pressed, ariaLabel,
 }
 
 /** 卡片上的图标按钮 */
-export function CardButton({ action, lang, iconName, title }) {
-  return `<button type="button" class="icon-btn icon-btn--sm" data-action="${action}" data-lang="${lang}" title="${title}">
+export function CardButton({ action, lang, iconName, title, hidden }) {
+  return `<button type="button" class="icon-btn icon-btn--sm" data-action="${action}" data-lang="${lang}" title="${title}"${hidden ? ' hidden' : ''}>
     ${icon(iconName, { size: 14, className: 'icon-btn__svg' })}
   </button>`;
 }
@@ -108,7 +108,7 @@ export function Card({ card, canClose, usedCodes }) {
   ${imagePaste ? `<div class="card__media" data-lang="${lang}" hidden><div class="card__media-thumb" role="img" aria-label="${t('card.media_aria')}"></div><span class="card__media-status" hidden></span><button class="card__media-close" type="button" data-action="dismiss-paste" aria-label="${t('card.media_close')}">×</button></div>` : ''}
   <footer class="card__actions">
     ${card.status === 'error' ? CardButton({ action: 'retry', lang: card.lang, iconName: 'retry', title: t('card.retry') }) : ''}
-    ${CardButton({ action: 'speak', lang: card.lang, iconName: 'speaker', title: t('card.speak') })}
+    ${CardButton({ action: 'speak', lang: card.lang, iconName: 'speaker', title: t('card.speak'), hidden: true })}
     ${CardButton({ action: 'copy', lang: card.lang, iconName: 'copy', title: t('card.copy') })}
   </footer>
 </article>`;

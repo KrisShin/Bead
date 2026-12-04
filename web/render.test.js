@@ -12,6 +12,16 @@ const expanded = {
   settings: { selection_enabled: false },
 };
 
+const installedPack = {
+  id: 'cjk',
+  name: '中日英繁',
+  languages: ['zh', 'en', 'ja'],
+  installed: true,
+  size: 16631306,
+};
+
+const uninstalledPack = { ...installedPack, installed: false };
+
 describe('board rendering', () => {
   beforeEach(() => {
     setUiLanguage('zh', 'zh-CN');
@@ -163,6 +173,44 @@ describe('board rendering', () => {
     expect(html).not.toContain('data-action="save-provider"');
   });
 
+  it('renders installed and available OCR language packs with per-pack actions', () => {
+    const html = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        ocr_engine: 'bundled',
+        ocr_effective_engine: 'bundled',
+        ocr_bundled_supported: true,
+        ocr_installed: true,
+        ocr_version: '2.0.0',
+        ocr_runtime_size: 24619937,
+        ocr_runtime_installed: true,
+        ocr_busy: false,
+        ocr_packs: [installedPack, { ...uninstalledPack, id: 'latin', name: 'Latin' }],
+      },
+    });
+    expect(html).toContain('data-pack-row="cjk"');
+    expect(html).toContain('data-action="ocr-remove-pack" data-pack="cjk"');
+    expect(html).toContain('data-ocr-pack="latin"');
+    expect(html).toContain('中日英繁');
+    expect(html).toContain('运行时与基础模型');
+  });
+
+  it('pre-checks the default cjk pack when nothing is installed', () => {
+    const html = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        ocr_engine: 'system',
+        ocr_bundled_supported: true,
+        ocr_installed: false,
+        ocr_busy: false,
+        ocr_packs: [uninstalledPack],
+      },
+    });
+    expect(html).toMatch(/data-ocr-pack="cjk"[^>]*checked/);
+  });
+
   it('shows the OCR download size and keeps the bundled engine disabled until installed', () => {
     const html = renderBoard({
       ...expanded,
@@ -173,6 +221,7 @@ describe('board rendering', () => {
         ocr_installed: false,
         ocr_total_size: 35477895,
         ocr_busy: false,
+        ocr_packs: [uninstalledPack],
       },
     });
     expect(html).toContain('data-ocr-engine="system"');
@@ -195,6 +244,7 @@ describe('board rendering', () => {
         ocr_total_size: 35477895,
         ocr_busy: false,
         ocr_error: 'SHA256 校验失败',
+        ocr_packs: [installedPack],
       },
     });
     expect(html).toMatch(/data-ocr-engine="bundled"[^>]*checked/);
@@ -213,6 +263,7 @@ describe('board rendering', () => {
         ocr_installed: true,
         ocr_total_size: 35477895,
         ocr_busy: false,
+        ocr_packs: [installedPack],
       },
     });
     // 自建方案：绿色「推荐」徽标（文字标识，不依赖颜色）+ 芯片图标。
@@ -363,8 +414,15 @@ describe('board rendering', () => {
     expect(html).not.toContain('data-setting="selection_keyboard_fallback"');
     expect(html).not.toContain('启动时检查更新');
     expect(html).not.toContain('朗读语速');
-    // 在线兜底的隐私披露仍要保留：开关没了，但行为仍会把文本发出去。
-    expect(html).toContain('缺少音色时才把卡片文本发送给在线朗读服务');
+    // 朗读已改为纯本地：设置页必须明确不再把文本发往在线服务。
+    expect(html).toContain('朗读只使用本机已安装的语音包，不联网');
+    expect(html).not.toContain('在线朗读服务');
+  });
+
+  it('hides the read-aloud button by default so only local voices can reveal it', () => {
+    const html = renderBoard(expanded);
+    expect(html).toContain('data-action="speak"');
+    expect(html).toMatch(/data-action="speak"[^>]*hidden/);
   });
 
   // --- 新增功能测试 ---

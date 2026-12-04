@@ -45,18 +45,27 @@ pub struct Progress {
     pub total: u64,
 }
 
-/// 安装到 `dir`：已存在且尺寸正确的文件直接跳过（重复安装不会重复下载）。
+/// 安装到 `dir`：只下载运行时 + 共享模型 + `pack_ids` 选中的语言包。
+/// 已存在且尺寸/哈希正确的文件直接跳过（重复安装或补装不会重复下载）。
 pub fn install(
     dir: &Path,
     manifest: &Manifest,
+    pack_ids: &[String],
     report: &mut dyn FnMut(Progress),
 ) -> Result<(), String> {
+    if pack_ids.is_empty() {
+        return Err("至少选择一个 OCR 语言包".into());
+    }
+    if let Some(unknown) = pack_ids.iter().find(|id| manifest.pack(id).is_none()) {
+        return Err(format!("未知 OCR 语言包：{unknown}"));
+    }
     fs::create_dir_all(dir).map_err(|error| format!("创建目录失败：{error}"))?;
-    let total = manifest.total_size();
-    let count = manifest.files.len();
+    let assets = manifest.assets_for(pack_ids);
+    let total: u64 = assets.iter().map(|asset| asset.size).sum();
+    let count = assets.len();
     let mut overall = 0u64;
 
-    for (index, asset) in manifest.files.iter().enumerate() {
+    for (index, asset) in assets.iter().enumerate() {
         let target = dir.join(&asset.name);
         if file_matches(&target, asset.size, &asset.sha256) {
             overall += asset.size;
@@ -75,7 +84,7 @@ pub fn install(
         overall += asset.size;
     }
 
-    // 清单本身作为安装标记：下次启动只按尺寸复核，不重算 35MB 哈希。
+    // 清单本身作为安装标记：下次启动只按尺寸复核，不重算几十 MB 哈希。
     let marker = serde_json::to_vec_pretty(manifest).map_err(|error| format!("清单序列化失败：{error}"))?;
     fs::write(dir.join("installed.json"), marker).map_err(|error| format!("写入安装标记失败：{error}"))?;
     report(Progress {
@@ -228,5 +237,14 @@ mod tests {
         fs::write(&path, b"abc").unwrap();
         assert!(!file_matches(&path, 4, &"0".repeat(64)));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_unknown_pack_is_rejected_before_any_download() {
+        let dir = std::env::temp_dir().join("bead-ocr-unknown-pack");
+        let manifest = Manifest::builtin();
+        let error = install(&dir, &manifest, &["nope".into()], &mut |_| {}).unwrap_err();
+        assert!(error.contains("未知"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

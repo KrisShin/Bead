@@ -46,27 +46,33 @@ $releaseNotes = @"
 "@
 
 # 清单里出现哪些文件、每个文件属于哪种角色、覆盖哪些语言（* = 语言无关）。
-# 新增语种时在这里加 rec 模型，并同步 bundles 的分组。
+# 新增语种时在这里加 rec 模型，并同步 packs 的分组。
 $catalog = @(
     [pscustomobject]@{ Name = 'ch_PP-OCRv4_det_infer.onnx';         Kind = 'det';     Languages = @('*') }
-    [pscustomobject]@{ Name = 'ch_PP-OCRv4_rec_infer.onnx';         Kind = 'rec';     Languages = @('zh', 'en') }
     [pscustomobject]@{ Name = 'ch_ppocr_mobile_v2.0_cls_infer.onnx'; Kind = 'cls';     Languages = @('*') }
     [pscustomobject]@{ Name = 'onnxruntime.dll';                     Kind = 'runtime'; Languages = @('*') }
+    [pscustomobject]@{ Name = 'ch_PP-OCRv4_rec_infer.onnx';          Kind = 'rec';     Languages = @('zh', 'en') }
+    [pscustomobject]@{ Name = 'ch_PP-OCRv5_rec_mobile.onnx';         Kind = 'rec';     Languages = @('zh', 'zh-Hant', 'en', 'ja') }
+    [pscustomobject]@{ Name = 'korean_PP-OCRv5_rec_mobile.onnx';     Kind = 'rec';     Languages = @('ko') }
+    [pscustomobject]@{ Name = 'latin_PP-OCRv5_rec_mobile.onnx';      Kind = 'rec';     Languages = @('fr', 'de', 'es', 'pt', 'it', 'id', 'nl', 'tr', 'vi', 'en') }
+    [pscustomobject]@{ Name = 'eslav_PP-OCRv5_rec_mobile.onnx';      Kind = 'rec';     Languages = @('ru', 'uk') }
+    [pscustomobject]@{ Name = 'arabic_PP-OCRv5_rec_mobile.onnx';     Kind = 'rec';     Languages = @('ar') }
+    [pscustomobject]@{ Name = 'th_PP-OCRv5_rec_mobile.onnx';         Kind = 'rec';     Languages = @('th') }
 )
 
-# 一个 bundle 就是设置页里一次「下载/启用 OCR」要拉的全集。
-$bundles = @(
-    [pscustomobject]@{
-        Id        = 'zh_en'
-        Languages = @('zh', 'en')
-        Files     = @(
-            'ch_PP-OCRv4_det_infer.onnx'
-            'ch_PP-OCRv4_rec_infer.onnx'
-            'ch_ppocr_mobile_v2.0_cls_infer.onnx'
-            'onnxruntime.dll'
-        )
-    }
+# 语言包：设置页里一次勾选要拉的一组 rec 模型；运行时与共享模型单独一层。
+$packs = @(
+    [pscustomobject]@{ Id = 'cjk'; Name = '中日英繁'; Languages = @('zh', 'zh-Hant', 'en', 'ja'); Files = @('ch_PP-OCRv5_rec_mobile.onnx') }
+    [pscustomobject]@{ Id = 'zh_en'; Name = '中英（旧版）'; Languages = @('zh', 'en'); Files = @('ch_PP-OCRv4_rec_infer.onnx') }
+    [pscustomobject]@{ Id = 'ko'; Name = '한국어'; Languages = @('ko'); Files = @('korean_PP-OCRv5_rec_mobile.onnx') }
+    [pscustomobject]@{ Id = 'latin'; Name = 'Latin'; Languages = @('fr', 'de', 'es', 'pt', 'it', 'id', 'nl', 'tr', 'vi', 'en'); Files = @('latin_PP-OCRv5_rec_mobile.onnx') }
+    [pscustomobject]@{ Id = 'eslav'; Name = 'Cyrillic'; Languages = @('ru', 'uk'); Files = @('eslav_PP-OCRv5_rec_mobile.onnx') }
+    [pscustomobject]@{ Id = 'arabic'; Name = 'العربية'; Languages = @('ar'); Files = @('arabic_PP-OCRv5_rec_mobile.onnx') }
+    [pscustomobject]@{ Id = 'thai'; Name = 'ไทย'; Languages = @('th'); Files = @('th_PP-OCRv5_rec_mobile.onnx') }
 )
+
+$runtimeFiles = @('onnxruntime.dll')
+$sharedFiles = @('ch_PP-OCRv4_det_infer.onnx', 'ch_ppocr_mobile_v2.0_cls_infer.onnx')
 
 if (-not (Test-Path $FilesDir)) { throw "模型目录不存在：$FilesDir" }
 if ([string]::IsNullOrWhiteSpace($GiteeOwner)) {
@@ -91,28 +97,34 @@ $files = foreach ($item in $catalog) {
     }
 }
 
-$bundleManifest = foreach ($bundle in $bundles) {
-    $total = ($files | Where-Object { $bundle.Files -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
+$packManifest = foreach ($pack in $packs) {
+    $total = ($files | Where-Object { $pack.Files -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
     [ordered]@{
-        id         = $bundle.Id
-        languages  = $bundle.Languages
-        files      = $bundle.Files
+        id         = $pack.Id
+        name       = $pack.Name
+        languages  = $pack.Languages
+        files      = $pack.Files
         total_size = [int64]$total
     }
 }
 
+$runtimeSize = ($files | Where-Object { $runtimeFiles -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
+$sharedSize = ($files | Where-Object { $sharedFiles -contains $_.Name } | Measure-Object -Property Size -Sum).Sum
+
 $manifest = [ordered]@{
-    schema_version  = 1
+    schema_version  = 2
     engine          = [ordered]@{
-        id              = 'ppocr-v4-mobile'
+        id              = 'ppocr-v5-mobile'
         runtime         = 'onnxruntime'
         runtime_version = '1.31.1'
     }
     version         = $Version
     tag             = $tag
     released_at     = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    min_app_version = '0.1.0'
-    bundles         = @($bundleManifest)
+    min_app_version = '0.3.5'
+    runtime         = [ordered]@{ files = $runtimeFiles; total_size = [int64]$runtimeSize }
+    shared          = [ordered]@{ files = $sharedFiles; total_size = [int64]$sharedSize }
+    packs           = @($packManifest)
     files           = @(
         $files | ForEach-Object {
             [ordered]@{

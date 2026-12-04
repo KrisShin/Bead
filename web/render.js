@@ -56,33 +56,62 @@ function formatBytes(bytes) {
  */
 function renderOcrSettings(settings) {
   const supported = settings.ocr_bundled_supported !== false;
-  const installed = !!settings.ocr_installed;
+  const packs = settings.ocr_packs ?? [];
+  const installedAny = packs.some((pack) => pack.installed);
+  const hasUninstalled = packs.some((pack) => !pack.installed);
   const busy = !!settings.ocr_busy;
   const selected = settings.ocr_engine === 'bundled' ? 'bundled' : 'system';
-  const size = formatBytes(settings.ocr_total_size ?? 0);
-  let status = t('ocr.status_not_installed', { size });
+  const defaultSize = formatBytes(settings.ocr_total_size ?? 0);
+  const runtimeSize = formatBytes(settings.ocr_runtime_size ?? 0);
+  let status = t('ocr.status_not_installed', { size: defaultSize });
   if (!supported) {
     status = t('ocr.status_platform_system_only');
-  } else if (installed) {
+  } else if (installedAny) {
     const effective =
       settings.ocr_effective_engine === 'bundled'
         ? t('ocr.effective_builtin')
         : t('ocr.effective_system');
     status = t('ocr.status_installed', {
       version: escapeHtml(settings.ocr_version ?? ''),
-      size,
       engine: effective,
     });
   }
-  // 推荐项在前：内置模型实测识别更稳；系统 OCR 标红并写明「体验不佳」，
-  // 颜色之外还有「推荐」徽标与「✓ 已选」文字，色弱用户同样可辨。
+  const runtime = settings.ocr_runtime_installed
+    ? t('ocr.runtime_installed')
+    : t('ocr.runtime_pending', { size: runtimeSize });
+  const packRows = packs
+    .map((pack) => {
+      const id = escapeHtml(pack.id);
+      const name = escapeHtml(pack.name || pack.id);
+      const langs = escapeHtml((pack.languages ?? []).join(' / '));
+      const size = formatBytes(pack.size);
+      if (pack.installed) {
+        return `<div class="ocr-pack ocr-pack--installed" data-pack-row="${id}">
+          <span class="ocr-pack__name">${name}</span>
+          <span class="ocr-pack__langs">${langs}</span>
+          <span class="ocr-pack__size">${size}</span>
+          <span class="ocr-pack__badge">${t('ocr.pack_installed')}</span>
+          <button type="button" data-action="ocr-remove-pack" data-pack="${id}">${t('ocr.remove')}</button>
+        </div>`;
+      }
+      // 没有已安装包时默认勾选默认语言包（cjk），让“下载”一键可用。
+      const checked = !installedAny && pack.id === 'cjk' ? ' checked' : '';
+      return `<label class="ocr-pack">
+        <input type="checkbox" data-ocr-pack="${id}"${checked} />
+        <span class="ocr-pack__name">${name}</span>
+        <span class="ocr-pack__langs">${langs}</span>
+        <span class="ocr-pack__size">${size}</span>
+      </label>`;
+    })
+    .join('');
+
   return `<span class="board__label">${t('ocr.engine')}</span>
     <label class="ocr-option ocr-option--recommended">
-      <input type="radio" name="ocr-engine" data-ocr-engine="bundled"${selected === 'bundled' ? ' checked' : ''}${supported && installed ? '' : ' disabled'} />
+      <input type="radio" name="ocr-engine" data-ocr-engine="bundled"${selected === 'bundled' ? ' checked' : ''}${supported && installedAny ? '' : ' disabled'} />
       <span class="ocr-option__icon">${icon('ocr_builtin', { size: 16 })}</span>
       <span class="ocr-option__body">
         <span class="ocr-option__title">${t('ocr.builtin')}<span class="ocr-option__badge">${t('ocr.recommended')}</span></span>
-        <span class="ocr-option__note">${t('ocr.builtin_note')}${installed ? '' : t('ocr.builtin_need_download')}</span>
+        <span class="ocr-option__note">${t('ocr.builtin_note')}${installedAny ? '' : t('ocr.builtin_need_download')}</span>
       </span>
       <span class="ocr-option__check" aria-hidden="true">${t('ocr.selected')}</span>
     </label>
@@ -96,11 +125,14 @@ function renderOcrSettings(settings) {
       <span class="ocr-option__check" aria-hidden="true">${t('ocr.selected')}</span>
     </label>
     <span class="board__hint" data-ocr-status>${status}</span>
+    ${supported ? `<span class="board__hint">${t('ocr.runtime')}：${runtime}</span>
+    <span class="board__label">${t('ocr.packs')}</span>
+    <div class="ocr-packs">${packRows}</div>` : ''}
     ${settings.ocr_error ? `<span class="board__hint board__hint--error">${escapeHtml(settings.ocr_error)}</span>` : ''}
     <progress class="board__progress" data-ocr-progress max="${Math.max(settings.ocr_total_size ?? 0, 1)}" value="0"${busy ? '' : ' hidden'}></progress>
     <span class="board__actions">
-      <button type="button" data-action="ocr-install"${!supported || busy ? ' disabled' : ''}>${installed ? t('ocr.reinstall') : t('ocr.download', { size })}</button>
-      <button type="button" data-action="ocr-remove"${installed && !busy ? '' : ' disabled'}>${t('ocr.remove')}</button>
+      <button type="button" data-action="ocr-install"${!supported || busy || !hasUninstalled ? ' disabled' : ''}>${t('ocr.install_selected')}</button>
+      <button type="button" data-action="ocr-remove"${installedAny && !busy ? '' : ' disabled'}>${t('ocr.remove_all')}</button>
     </span>`;
 }
 

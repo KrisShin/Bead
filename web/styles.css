@@ -643,6 +643,39 @@ html, body {
 .board__about-site { font-size: 11px; color: var(--bead-muted); }
 .board__about a:hover { color: var(--bead-primary); text-decoration: underline; }
 
+/* OCR 语言包：每行一个包，安装状态与体积一眼可见。 */
+.ocr-packs {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ocr-pack {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #334155;
+  border: 1px solid var(--bead-border);
+  border-radius: 5px;
+  background: var(--bead-surface-alt);
+}
+.ocr-pack--installed { background: #f2f7ff; }
+.ocr-pack__name { font-weight: 600; white-space: nowrap; }
+.ocr-pack__langs {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--bead-muted);
+}
+.ocr-pack__size { color: var(--bead-muted); white-space: nowrap; }
+.ocr-pack__badge { color: #2b6b4a; font-size: 10px; white-space: nowrap; }
+.ocr-pack button { padding: 1px 5px; font-size: 10px; }
+
 /* OCR 引擎区块：整行标签 + 细进度条，与设置面板其余项保持同一套边框和字号。 */
 .board__label { flex-basis: 100%; font-size: 11px; color: var(--bead-muted); }
 .board__actions { display: inline-flex; gap: 6px; }

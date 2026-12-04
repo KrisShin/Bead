@@ -1,9 +1,14 @@
 //! OCR 资产清单：远端拉取优先，编译期内置兜底（完全离线也能装）。
 //!
-//! 清单本身不含机密；每个文件带 `size` 与 `sha256`，下载器按这份数据逐文件校验。
-//! 远端顺序固定为魔搭 → Gitee → GitHub：魔搭匿名直链最快且国内可达，
-//! Gitee 与 GitHub 只作为发布源兜底。所有失败都返回 `None`，由调用方继续用内置清单。
+//! v2 把资产分成三层：`runtime`（onnxruntime，按平台）、`shared`（det + cls，
+//! 语言无关）与 `packs`（每种/每组语言一个 rec 模型）。下载器只拉“运行时 +
+//! 共享模型 + 用户勾选的语言包”，语言包可以单独增删。
+//!
+//! `schema_version: 1` 的旧清单仍可解析：把 `bundles` 归一化成 packs，把 runtime /
+//! det / cls 从 `files.kind` 推出来，保证已安装 1.0.0 资产的用户升级后仍能用。
+//! 清单本身不含机密；每个文件带 `size` 与 `sha256`，下载器逐文件校验。
 
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -24,11 +29,41 @@ pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub tag: String,
+    /// 运行时层（onnxruntime.dll / .dylib），平台相关的筛选在调用方完成。
+    #[serde(default)]
+    pub runtime: Layer,
+    /// 语言无关的共享模型：det + cls。
+    #[serde(default)]
+    pub shared: Layer,
+    /// 语言包：每个包一份 rec 模型（v5 模型已内嵌字符字典）。
+    #[serde(default)]
+    pub packs: Vec<Pack>,
+    /// v1 兼容字段；v2 清单不写。
     #[serde(default)]
     pub bundles: Vec<Bundle>,
     pub files: Vec<Asset>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Layer {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub total_size: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pack {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub languages: Vec<String>,
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub total_size: u64,
+}
+
+/// v1 的 bundle 结构，只用于反序列化旧清单。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bundle {
     pub id: String,
@@ -58,17 +93,15 @@ impl Manifest {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        let manifest: Self = serde_json::from_str(text).ok()?;
+        let mut manifest: Self = serde_json::from_str(text).ok()?;
+        manifest.normalize();
         manifest.is_valid().then_some(manifest)
     }
 
     /// 远端清单：6 秒超时、逐个源尝试，全部失败返回 `None`。
     pub fn fetch() -> Option<Self> {
         for url in MANIFEST_URLS {
-            let Ok(response) = ureq::get(url)
-                .timeout(Duration::from_secs(6))
-                .call()
-            else {
+            let Ok(response) = ureq::get(url).timeout(Duration::from_secs(6)).call() else {
                 continue;
             };
             let Ok(text) = response.into_string() else {
@@ -81,9 +114,78 @@ impl Manifest {
         None
     }
 
-    /// 只做结构性校验：关键文件齐全、哈希是 64 位十六进制、体积非零、至少一个源。
+    /// 把 v1 的 bundles / kind 归一化成 v2 的三层结构；v2 只补默认值。
+    fn normalize(&mut self) {
+        if self.packs.is_empty() {
+            self.packs = self
+                .bundles
+                .iter()
+                .map(|bundle| Pack {
+                    id: bundle.id.clone(),
+                    name: bundle.id.clone(),
+                    languages: bundle.languages.clone(),
+                    files: bundle.files.clone(),
+                    total_size: bundle.total_size,
+                })
+                .collect();
+        }
+        if self.runtime.files.is_empty() {
+            self.runtime.files = self
+                .files
+                .iter()
+                .filter(|asset| asset.kind == "runtime")
+                .map(|asset| asset.name.clone())
+                .collect();
+        }
+        if self.shared.files.is_empty() {
+            self.shared.files = self
+                .files
+                .iter()
+                .filter(|asset| asset.kind == "det" || asset.kind == "cls")
+                .map(|asset| asset.name.clone())
+                .collect();
+        }
+        let sizes: HashMap<String, u64> = self
+            .files
+            .iter()
+            .map(|asset| (asset.name.clone(), asset.size))
+            .collect();
+        for pack in &mut self.packs {
+            if pack.name.trim().is_empty() {
+                pack.name = pack.id.clone();
+            }
+            if pack.total_size == 0 {
+                pack.total_size = pack
+                    .files
+                    .iter()
+                    .filter_map(|name| sizes.get(name))
+                    .sum();
+            }
+        }
+        self.runtime.total_size = self
+            .runtime
+            .files
+            .iter()
+            .filter_map(|name| self.asset(name))
+            .map(|asset| asset.size)
+            .sum();
+        self.shared.total_size = self
+            .shared
+            .files
+            .iter()
+            .filter_map(|name| self.asset(name))
+            .map(|asset| asset.size)
+            .sum();
+    }
+
+    /// 只做结构性校验：各层文件齐全、哈希是 64 位十六进制、体积非零、至少一个源。
     fn is_valid(&self) -> bool {
-        if self.schema_version == 0 || self.version.trim().is_empty() || self.files.is_empty() {
+        if self.schema_version == 0
+            || self.version.trim().is_empty()
+            || self.files.is_empty()
+            || self.runtime.files.is_empty()
+            || self.packs.is_empty()
+        {
             return false;
         }
         let valid_assets = self.files.iter().all(|file| {
@@ -96,26 +198,76 @@ impl Manifest {
         if !valid_assets {
             return false;
         }
-        ["det", "rec", "cls"].iter().all(|kind| self.asset(kind).is_some())
+        if !["det", "cls"].iter().all(|kind| self.asset(kind).is_some()) {
+            return false;
+        }
+        self.runtime
+            .files
+            .iter()
+            .chain(self.shared.files.iter())
+            .chain(self.packs.iter().flat_map(|pack| pack.files.iter()))
+            .all(|name| self.asset_named(name).is_some())
+            && self
+                .packs
+                .iter()
+                .all(|pack| !pack.id.trim().is_empty() && !pack.languages.is_empty())
     }
 
     pub fn asset(&self, kind: &str) -> Option<&Asset> {
         self.files.iter().find(|file| file.kind == kind)
     }
 
-    pub fn total_size(&self) -> u64 {
-        self.files.iter().map(|file| file.size).sum()
+    pub fn asset_named(&self, name: &str) -> Option<&Asset> {
+        self.files.iter().find(|file| file.name == name)
     }
 
-    /// 当前 bundle 是否覆盖该语言族（`zh-Hans` 只取 `zh`）。
-    pub fn supports_language(&self, language: &str) -> bool {
+    pub fn pack(&self, id: &str) -> Option<&Pack> {
+        self.packs.iter().find(|pack| pack.id == id)
+    }
+
+    /// 默认语言包：优先 v5 的 cjk（中英日繁），否则第一个。
+    pub fn default_pack(&self) -> Option<&Pack> {
+        self.pack("cjk").or_else(|| self.packs.first())
+    }
+
+    /// 语言族 → 包：按清单顺序找第一个覆盖它的包。
+    pub fn pack_for_language(&self, language: &str) -> Option<&Pack> {
         let family = language.split('-').next().unwrap_or(language);
-        self.bundles.iter().any(|bundle| {
-            bundle
-                .languages
+        self.packs.iter().find(|pack| {
+            pack.languages
                 .iter()
                 .any(|candidate| candidate == "*" || candidate == family)
         })
+    }
+
+    /// 指定语言包需要的全部资产（运行时 + 共享 + 各包），去重后保持声明顺序。
+    pub fn assets_for(&self, pack_ids: &[String]) -> Vec<Asset> {
+        let mut names = BTreeSet::new();
+        for name in self
+            .runtime
+            .files
+            .iter()
+            .chain(self.shared.files.iter())
+            .chain(
+                self.packs
+                    .iter()
+                    .filter(|pack| pack_ids.iter().any(|id| id == &pack.id))
+                    .flat_map(|pack| pack.files.iter()),
+            )
+        {
+            names.insert(name.clone());
+        }
+        names
+            .into_iter()
+            .filter_map(|name| self.asset_named(&name).cloned())
+            .collect()
+    }
+
+    pub fn total_size_for(&self, pack_ids: &[String]) -> u64 {
+        self.assets_for(pack_ids)
+            .iter()
+            .map(|asset| asset.size)
+            .sum()
     }
 }
 
@@ -124,8 +276,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_manifest_is_valid() {
-        assert_eq!(Manifest::builtin().version, "1.0.0");
+    fn builtin_manifest_is_v2_and_valid() {
+        let manifest = Manifest::builtin();
+        assert_eq!(manifest.schema_version, 2);
+        assert!(manifest.pack("cjk").is_some());
+        assert!(manifest.pack("ko").is_some());
+        assert!(manifest.asset("det").is_some());
+        assert!(manifest.asset("cls").is_some());
+        assert!(manifest.asset_named("onnxruntime.dll").is_some());
     }
 
     #[test]
@@ -138,10 +296,42 @@ mod tests {
     }
 
     #[test]
-    fn language_family_is_matched() {
+    fn language_families_are_matched_across_packs() {
         let manifest = Manifest::builtin();
-        assert!(manifest.supports_language("zh-Hans"));
-        assert!(manifest.supports_language("en-US"));
-        assert!(!manifest.supports_language("ja"));
+        assert!(manifest.pack_for_language("zh-Hans").is_some());
+        assert!(manifest.pack_for_language("en-US").is_some());
+        assert!(manifest.pack_for_language("ja").is_some());
+        assert!(manifest.pack_for_language("de").is_some());
+        assert!(manifest.pack_for_language("xx").is_none());
+    }
+
+    #[test]
+    fn a_v1_manifest_is_normalized_into_runtime_shared_and_packs() {
+        let v1 = r#"{
+            "schema_version": 1,
+            "version": "1.0.0",
+            "bundles": [{"id":"zh_en","languages":["zh","en"],"files":["det.onnx","rec.onnx","cls.onnx","rt.dll"],"total_size":40}],
+            "files": [
+              {"name":"det.onnx","kind":"det","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sources":["https://example.com/det"]},
+              {"name":"rec.onnx","kind":"rec","size":20,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sources":["https://example.com/rec"]},
+              {"name":"cls.onnx","kind":"cls","size":5,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","sources":["https://example.com/cls"]},
+              {"name":"rt.dll","kind":"runtime","size":5,"sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","sources":["https://example.com/rt"]}
+            ]
+        }"#;
+        let manifest = Manifest::parse(v1).expect("v1 应可迁移");
+        assert_eq!(manifest.runtime.files, vec!["rt.dll"]);
+        assert_eq!(manifest.shared.files.len(), 2);
+        assert_eq!(manifest.packs[0].id, "zh_en");
+        assert_eq!(manifest.total_size_for(&["zh_en".into()]), 40);
+    }
+
+    #[test]
+    fn selecting_one_pack_does_not_include_other_packs() {
+        let manifest = Manifest::builtin();
+        let cjk = manifest.assets_for(&["cjk".into()]);
+        let all = manifest.assets_for(&["cjk".into(), "latin".into()]);
+        assert!(cjk.iter().all(|asset| !asset.name.contains("latin")));
+        assert!(all.iter().any(|asset| asset.name.contains("latin")));
+        assert!(manifest.total_size_for(&["cjk".into()]) < manifest.total_size_for(&["cjk".into(), "latin".into()]));
     }
 }
