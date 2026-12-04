@@ -79,6 +79,13 @@ function renderOcrSettings(settings) {
   const runtime = settings.ocr_runtime_installed
     ? t('ocr.runtime_installed')
     : t('ocr.runtime_pending', { size: runtimeSize });
+  const installedNames = packs
+    .filter((pack) => pack.installed)
+    .map((pack) => pack.name || pack.id)
+    .join('、');
+  const packSummary = installedAny
+    ? t('ocr.packs_installed', { packs: installedNames })
+    : t('ocr.packs_empty');
   const packRows = packs
     .map((pack) => {
       const id = escapeHtml(pack.id);
@@ -87,6 +94,7 @@ function renderOcrSettings(settings) {
       const size = formatBytes(pack.size);
       if (pack.installed) {
         return `<div class="ocr-pack ocr-pack--installed" data-pack-row="${id}">
+          <input type="checkbox" checked disabled />
           <span class="ocr-pack__name">${name}</span>
           <span class="ocr-pack__langs">${langs}</span>
           <span class="ocr-pack__size">${size}</span>
@@ -126,8 +134,10 @@ function renderOcrSettings(settings) {
     </label>
     <span class="board__hint" data-ocr-status>${status}</span>
     ${supported ? `<span class="board__hint">${t('ocr.runtime')}：${runtime}</span>
-    <span class="board__label">${t('ocr.packs')}</span>
-    <div class="ocr-packs">${packRows}</div>` : ''}
+    <details class="ocr-pack-select"${installedAny ? '' : ' open'}>
+      <summary><span class="ocr-pack-select__arrow">▾</span><span>${packSummary}</span></summary>
+      <div class="ocr-pack-select__menu">${packRows}</div>
+    </details>` : ''}
     ${settings.ocr_error ? `<span class="board__hint board__hint--error">${escapeHtml(settings.ocr_error)}</span>` : ''}
     <progress class="board__progress" data-ocr-progress max="${Math.max(settings.ocr_total_size ?? 0, 1)}" value="0"${busy ? '' : ' hidden'}></progress>
     <span class="board__actions">

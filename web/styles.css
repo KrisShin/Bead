@@ -643,12 +643,35 @@ html, body {
 .board__about-site { font-size: 11px; color: var(--bead-muted); }
 .board__about a:hover { color: var(--bead-primary); text-decoration: underline; }
 
-/* OCR 语言包：每行一个包，安装状态与体积一眼可见。 */
-.ocr-packs {
+/* OCR 语言包：一个多选下拉框，展开后每行一个包。 */
+.ocr-pack-select {
   flex-basis: 100%;
+  border: 1px solid var(--bead-border);
+  border-radius: 6px;
+  background: var(--bead-surface);
+}
+.ocr-pack-select > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+  color: #334155;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.ocr-pack-select > summary::-webkit-details-marker { display: none; }
+.ocr-pack-select__arrow { color: var(--bead-muted); transition: transform 0.15s; }
+.ocr-pack-select[open] .ocr-pack-select__arrow { transform: rotate(180deg); }
+.ocr-pack-select__menu {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 4px 6px 6px;
+  border-top: 1px solid var(--bead-border);
 }
 .ocr-pack {
   display: flex;
