@@ -1360,9 +1360,16 @@ fn run_update_check() {
 /// 不接受前端传入的任意字符串，避免把悬浮窗变成任意 URL 跳板。
 fn open_external(url: &str) -> Result<(), String> {
     let status = match std::env::consts::OS {
-        "windows" => std::process::Command::new("cmd")
-            .args(["/c", "start", "", url])
-            .spawn(),
+        "windows" => {
+            use std::os::windows::process::CommandExt;
+            // `cmd /c start` 会短暂创建控制台窗口；CREATE_NO_WINDOW 让 cmd 根本不建窗口。
+            // 不要换成 `powershell -WindowStyle Hidden`，它仍是先建窗口再隐藏，会闪一帧。
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            std::process::Command::new("cmd")
+                .args(["/c", "start", "", url])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+        }
         "macos" => std::process::Command::new("open").arg(url).spawn(),
         _ => std::process::Command::new("xdg-open").arg(url).spawn(),
     };
