@@ -38,7 +38,11 @@ const DET_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 const CLS_NAME: &str = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
 #[cfg(windows)]
 const RUNTIME_NAME: &str = "onnxruntime.dll";
-#[cfg(target_os = "macos")]
+/// Intel Mac 的 onnxruntime 只发布到 1.23.2，与 Apple Silicon 的 1.31.1 不是同一份文件；
+/// 清单按 arch 分两层，本地文件名也必须分开，否则两平台会互相覆盖。
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const RUNTIME_NAME: &str = "libonnxruntime-x86_64.dylib";
+#[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
 const RUNTIME_NAME: &str = "libonnxruntime.dylib";
 #[cfg(all(not(windows), not(target_os = "macos")))]
 const RUNTIME_NAME: &str = "libonnxruntime.so";

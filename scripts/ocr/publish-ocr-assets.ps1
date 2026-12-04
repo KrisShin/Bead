@@ -52,6 +52,8 @@ $catalog = @(
     [pscustomobject]@{ Name = 'ch_ppocr_mobile_v2.0_cls_infer.onnx'; Kind = 'cls';     Languages = @('*') }
     [pscustomobject]@{ Name = 'onnxruntime.dll';                     Kind = 'runtime'; Languages = @('*') }
     [pscustomobject]@{ Name = 'libonnxruntime.dylib';                Kind = 'runtime'; Languages = @('*') }
+    [pscustomobject]@{ Name = 'libonnxruntime-x86_64.dylib';         Kind = 'runtime'; Languages = @('*') }
+    [pscustomobject]@{ Name = 'libonnxruntime.so';                   Kind = 'runtime'; Languages = @('*') }
     [pscustomobject]@{ Name = 'ch_PP-OCRv4_rec_infer.onnx';          Kind = 'rec';     Languages = @('zh', 'en') }
     [pscustomobject]@{ Name = 'ch_PP-OCRv5_rec_mobile.onnx';         Kind = 'rec';     Languages = @('zh', 'zh-Hant', 'en', 'ja') }
     [pscustomobject]@{ Name = 'korean_PP-OCRv5_rec_mobile.onnx';     Kind = 'rec';     Languages = @('ko') }
@@ -73,8 +75,10 @@ $packs = @(
 )
 
 $runtimeLayers = @(
-    [pscustomobject]@{ Platform = 'windows'; Arch = 'x64';   Files = @('onnxruntime.dll') }
-    [pscustomobject]@{ Platform = 'macos';   Arch = 'arm64'; Files = @('libonnxruntime.dylib') }
+    [pscustomobject]@{ Platform = 'windows'; Arch = 'x64';    Files = @('onnxruntime.dll') }
+    [pscustomobject]@{ Platform = 'macos';   Arch = 'arm64';  Files = @('libonnxruntime.dylib') }
+    [pscustomobject]@{ Platform = 'macos';   Arch = 'x86_64'; Files = @('libonnxruntime-x86_64.dylib') }
+    [pscustomobject]@{ Platform = 'linux';   Arch = 'x64';    Files = @('libonnxruntime.so') }
 )
 $sharedFiles = @('ch_PP-OCRv4_det_infer.onnx', 'ch_ppocr_mobile_v2.0_cls_infer.onnx')
 
@@ -128,7 +132,7 @@ $manifest = [ordered]@{
     engine          = [ordered]@{
         id              = 'ppocr-v5-mobile'
         runtime         = 'onnxruntime'
-        runtime_version = '1.31.1'
+        runtime_version = '1.23.2-1.31.1'
     }
     version         = $Version
     tag             = $tag

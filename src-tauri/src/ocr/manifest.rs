@@ -75,6 +75,21 @@ impl RuntimeAsset {
     }
 }
 
+/// 清单版本比较：只比较 `x.y.z` 的数字段，缺段按 0。用于拒绝旧版远端清单。
+pub fn version_at_least(candidate: &str, floor: &str) -> bool {
+    fn key(version: &str) -> (u64, u64, u64) {
+        let mut parts = version
+            .split('.')
+            .map(|part| part.trim().parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    }
+    key(candidate) >= key(floor)
+}
+
 pub fn arch_matches(expected: &str, actual: &str) -> bool {
     let expected = expected.trim().to_ascii_lowercase();
     let actual = actual.trim().to_ascii_lowercase();
@@ -147,6 +162,7 @@ impl Manifest {
 
     /// 远端清单：6 秒超时、逐个源尝试，全部失败返回 `None`。
     pub fn fetch() -> Option<Self> {
+        let builtin = Self::builtin();
         for url in MANIFEST_URLS {
             let Ok(response) = ureq::get(url).timeout(Duration::from_secs(6)).call() else {
                 continue;
@@ -156,7 +172,11 @@ impl Manifest {
             };
             if let Some(manifest) = Self::parse(&text) {
                 // 远端 v1 清单是旧版本遗留；内置 v2 已更新，不能被它降级覆盖。
-                if manifest.schema_version >= 2 {
+                // 同 schema 的旧版本同理：新 App 内置的运行时层（Intel Mac / Linux）
+                // 不能被远端上一版清单“降级”掉，否则这些平台会看不到运行时。
+                if manifest.schema_version >= 2
+                    && version_at_least(&manifest.version, &builtin.version)
+                {
                     return Some(manifest);
                 }
             }
@@ -415,7 +435,17 @@ mod tests {
             manifest.runtime_files_for("macos", "aarch64"),
             vec!["libonnxruntime.dylib"]
         );
-        assert!(manifest.runtime_files_for("linux", "x86_64").is_empty());
+        // Intel Mac 停在 onnxruntime 1.23.2，文件与 arm64 不同名，不能互相顶替。
+        assert_eq!(
+            manifest.runtime_files_for("macos", "x86_64"),
+            vec!["libonnxruntime-x86_64.dylib"]
+        );
+        assert_eq!(
+            manifest.runtime_files_for("linux", "x86_64"),
+            vec!["libonnxruntime.so"]
+        );
+        // 没有发布 Linux arm64 运行时：宁可判定不可用，也不让安装后加载失败。
+        assert!(manifest.runtime_files_for("linux", "aarch64").is_empty());
     }
 
     #[test]
@@ -425,6 +455,15 @@ mod tests {
         assert!(arch_matches("universal", "aarch64"));
         assert!(arch_matches("", "x86_64"));
         assert!(!arch_matches("arm64", "x86_64"));
+    }
+
+    #[test]
+    fn an_older_remote_manifest_cannot_downgrade_the_builtin_runtime_layers() {
+        assert!(version_at_least("2.0.0", "2.0.0"));
+        assert!(version_at_least("2.1.0", "2.0.0"));
+        assert!(version_at_least("2.10.0", "2.9.0"));
+        assert!(!version_at_least("2.0.0", "2.1.0"));
+        assert!(!version_at_least("1.9.9", "2.0.0"));
     }
 
     #[test]
