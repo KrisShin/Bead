@@ -95,6 +95,39 @@ HTTP 200 / `audio/mpeg` / 约 0.3s。百度覆盖 zh / en / ja / ko（其他语�
 两个源都是**非官方、无授权端点**，可能变更或限流；保留多源与明确失败提示，
 不把它写成“稳定服务”。
 
+### 1.3 其他语音方案复查（2026-12-04）
+
+除 Google / 百度外，本机实测了以下候选。结论是：**当前网络下没有第二个
+“零 key、全语种、稳定”的在线源**；要覆盖德语等语言，现实路径是系统语音包或
+用户自带 key 的云 TTS。
+
+| 方案 | 本机实测 | 语言覆盖 | 结论 |
+|---|---|---|---|
+| Edge Read Aloud（WSS） | voices 列表 200；带 Sec-MS-GEC 的 WSS 仍 403 | 300+ 神经音色 | 非官方、当前网络不可用，不接 |
+| Youdao `dictvoice` | 单词/短语 200；`Benutzerhandbuch` 这类词典外复合词 500 | 词典条目 | 不能当通用朗读 |
+| Youdao `fanyivoice` | 688 / 空 body | — | 端点已不可用 |
+| Sogou `reventondc/synthesis` | 302 回首页 | — | 已失效 |
+| StreamElements `kappa/v2/speech` | 英语音色 200；非英语音色 401 | 仅英语白名单 | 只能补英语，价值有限 |
+| 腾讯 `audiodetect.browser.qq.com:8080/tts` | DNS 失败 | — | 已下线 |
+| 腾讯 `fanyi.qq.com/api/tts` | 200 但返回 HTML | — | 不是 TTS 接口 |
+| Microsoft Translator TTS | 404 | — | 无公开免费端点 |
+| 硅基流动 `/v1/audio/speech` | 401（可达、需 key） | CosyVoice2 中/英/日/韩 | 可复用已配置的 provider key，但会计费 |
+| 腾讯云 `tts.tencentcloudapi.com` | 可达（需签名） | 全语种 | 需 key + 签名，二期 |
+| 阿里云 NLS | 400（可达、需 token） | 全语种 | 需 key + token，二期 |
+| 火山引擎 TTS | 500（可达、需 token） | 全语种 | 需 key + token，二期 |
+| OpenAI `/v1/audio/speech` | 连接超时 | 多语种 | 当前网络不可达 |
+| Windows SAPI（本机） | zh-CN Huihui、en-US Zira；无 de/ja/ko | 随系统语音包 | 零成本；缺语言时引导安装语音包 |
+| Piper / Kokoro / MeloTTS | 未接入 | 多语种 | 体积 80–300MB + 音素器依赖，超出当前包体预算 |
+
+**建议**：
+
+1. 免费路径保持 **百度 + Google 冷却兜底**，不为“全语种”引入更多不可靠的免费端点。
+2. 德语等缺音色语言优先引导安装系统语音包（Windows 设置 → 时间和语言 → 语音）；
+   安装后本地 SAPI 路径自然生效，不需要联网。
+3. 若后续要覆盖全语种，优先做 **用户自带 key 的云 TTS**（复用现有 provider 配置，
+   至少 SiliconFlow / 腾讯 / 阿里 / 火山四选一），并在设置页明确计费与文本外发。
+4. 本地神经 TTS（Kokoro / Piper）留作可选语言包，不与安装包绑定；当前阶段不做。
+
 **现有决策的修订（用户 2026-11-07 批准，已落实）**：
 
 - D6：由「默认联网、失败降级离线」改为 **本地优先、在线兜底**。
