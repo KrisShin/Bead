@@ -10,6 +10,11 @@
   Android / iOS），安装包、窗口与任务栏图标与正式 Logo 一致；托盘图标保持独立 B 标记。
 - 仓库整理：移除 `demo/` 探针目录与已归档的 `.scratch/` 草稿文件，不影响安装包与运行时行为。
 
+### 修复
+
+- Windows 安装器在安装/卸载后刷新 Shell 图标缓存（`SHChangeNotify` + `ie4uinit`），
+  避免开始菜单继续显示升级前的旧图标。
+
 ## 0.4.0 - 2026-12-04（预览）
 
 > 预览版：只发 GitHub prerelease，Gitee 不镜像。Windows 产出 NSIS 安装器；
