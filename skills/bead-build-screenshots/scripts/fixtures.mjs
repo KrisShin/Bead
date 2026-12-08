@@ -18,6 +18,7 @@ const WIDTHS = { 2: 414, 3: 613, 4: 812, 5: 1011 };
 function settings(overrides = {}) {
   return {
     auto_read_clipboard: true,
+    ui_language: 'zh',
     hover_delay_ms: 200,
     leave_grace_ms: 800,
     selection_enabled: false,
@@ -31,8 +32,19 @@ function settings(overrides = {}) {
     ocr_busy: false,
     ocr_engine: 'bundled',
     ocr_effective_engine: 'bundled',
-    ocr_version: '1.0.0',
-    ocr_total_size: 48234496,
+    ocr_version: '2.0.0',
+    ocr_total_size: 41251243,
+    ocr_runtime_size: 24619937,
+    ocr_runtime_installed: true,
+    ocr_packs: [
+      { id: 'cjk', name: '中日英繁', languages: ['zh', 'zh-Hant', 'en', 'ja'], installed: true, size: 16631306 },
+      { id: 'zh_en', name: '中英（旧版）', languages: ['zh', 'en'], installed: false, size: 10857958 },
+      { id: 'ko', name: '한국어', languages: ['ko'], installed: false, size: 13488748 },
+      { id: 'latin', name: 'Latin', languages: ['fr', 'de', 'es', 'pt', 'it', 'id', 'nl', 'tr', 'vi'], installed: false, size: 7904513 },
+      { id: 'eslav', name: 'Cyrillic', languages: ['ru', 'uk'], installed: false, size: 7911802 },
+      { id: 'arabic', name: 'العربية', languages: ['ar'], installed: false, size: 8023828 },
+      { id: 'thai', name: 'ไทย', languages: ['th'], installed: false, size: 7915294 },
+    ],
     ocr_error: '',
     ...overrides,
   };
@@ -224,7 +236,13 @@ export const STATES = [
     title: '设置 · OCR 内置已安装并选中',
     ...panel(3, {
       languagesOpen: true,
-      settings: settings({ ocr_installed: true, ocr_engine: 'bundled', ocr_effective_engine: 'bundled' }),
+      settings: settings({
+        ocr_installed: true,
+        ocr_engine: 'bundled',
+        ocr_effective_engine: 'bundled',
+        // 截图只保留两个包，保证已安装与可选状态同屏可见。
+        ocr_packs: settings().ocr_packs.filter((pack) => ['cjk', 'latin'].includes(pack.id)),
+      }),
     }),
     actions: [
       { type: 'click', selector: '[data-action="languages"]' },
@@ -250,7 +268,13 @@ export const STATES = [
     title: '设置 · OCR 未安装',
     ...panel(3, {
       languagesOpen: true,
-      settings: settings({ ocr_installed: false, ocr_engine: 'bundled', ocr_effective_engine: 'system' }),
+      settings: settings({
+        ocr_installed: false,
+        ocr_engine: 'bundled',
+        ocr_effective_engine: 'system',
+        ocr_runtime_installed: false,
+        ocr_packs: settings().ocr_packs.map((pack) => ({ ...pack, installed: false })),
+      }),
     }),
     actions: [
       { type: 'click', selector: '[data-action="languages"]' },

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Bead",
-  "version": "0.3.5",
-  "identifier": "dev.bead.app",
+  "version": "0.4.0",
+  "identifier": "top.toputils.bead",
   "build": {
     "frontendDist": "../web"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Bead",
+        "title": "Bead · TopUtils",
         "width": 610,
         "height": 300,
         "decorations": false,

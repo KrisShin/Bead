@@ -44,6 +44,6 @@ src-tauri/gen/schemas/
 .trae-html-share-packages/
 .screenshots/
 .trae/
-demo/translatewell.exe
-.scratch
-2026-11-20
+.workbuddy/
+
+modelscope_token.txt

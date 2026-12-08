@@ -13,27 +13,27 @@
 //!   项目已移除全部 notice，缺语种不弹任何提示。
 //! - 识别器优先用户配置语言，失败再退到任一可用识别语言；两者都没有就整次放弃。
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub struct Bitmap {
     pub bgra: Vec<u8>,
     pub width: u32,
     pub height: u32,
 }
 
-#[cfg(not(windows))]
-pub fn clipboard_bitmap() -> Option<Bitmap> {
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn clipboard_bitmap(_app: &tauri::AppHandle) -> Option<Bitmap> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn recognize_bitmap_system(_bitmap: &Bitmap, _language_tag: Option<&str>) -> Option<String> {
     None
 }
 
 /// 剪贴板里是否有可识别的图像格式（只看格式，不解码、不 OCR）。
 /// 热键路径先做这一步，避免每次取词都白跑一次 OCR。
-#[cfg(not(windows))]
-pub fn clipboard_has_image() -> bool {
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn clipboard_has_image(_app: &tauri::AppHandle) -> bool {
     false
 }
 
@@ -41,7 +41,7 @@ pub fn clipboard_has_image() -> bool {
 pub use imp::Bitmap;
 
 #[cfg(windows)]
-pub fn clipboard_bitmap() -> Option<Bitmap> {
+pub fn clipboard_bitmap(_app: &tauri::AppHandle) -> Option<Bitmap> {
     imp::clipboard_bitmap()
 }
 
@@ -51,8 +51,66 @@ pub fn recognize_bitmap_system(bitmap: &Bitmap, language_tag: Option<&str>) -> O
 }
 
 #[cfg(windows)]
-pub fn clipboard_has_image() -> bool {
+pub fn clipboard_has_image(_app: &tauri::AppHandle) -> bool {
     imp::clipboard_has_image()
+}
+
+/// macOS / Linux 走 Tauri clipboard-manager（内部 arboard）读图。系统 OCR 只有
+/// Windows 上接入 WinRT；这两个平台的系统 OCR 返回 None，由设置页置灰并写原因。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use native_imp::Bitmap;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn clipboard_bitmap(app: &tauri::AppHandle) -> Option<Bitmap> {
+    native_imp::clipboard_bitmap(app)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn recognize_bitmap_system(_bitmap: &Bitmap, _language_tag: Option<&str>) -> Option<String> {
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn clipboard_has_image(app: &tauri::AppHandle) -> bool {
+    native_imp::clipboard_has_image(app)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod native_imp {
+    use tauri::AppHandle;
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    pub struct Bitmap {
+        pub bgra: Vec<u8>,
+        pub width: u32,
+        pub height: u32,
+    }
+
+    /// arboard 返回 RGBA；OCR 输入统一 BGRA。
+    pub fn clipboard_bitmap(app: &AppHandle) -> Option<Bitmap> {
+        let image = app.clipboard().read_image().ok()?;
+        let width = image.width();
+        let height = image.height();
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        let expected = pixels.checked_mul(4)?;
+        if pixels == 0 || image.rgba().len() < expected {
+            return None;
+        }
+        let mut bgra = Vec::with_capacity(expected);
+        for pixel in image.rgba().chunks_exact(4).take(pixels) {
+            bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+        Some(Bitmap {
+            bgra,
+            width,
+            height,
+        })
+    }
+
+    /// 读一次图即可判断有没有图片；macOS 上 arboard 解码很快，热键路径可接受。
+    pub fn clipboard_has_image(app: &AppHandle) -> bool {
+        app.clipboard().read_image().is_ok()
+    }
 }
 
 #[cfg(windows)]

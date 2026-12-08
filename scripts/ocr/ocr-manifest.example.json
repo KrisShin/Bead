@@ -1,71 +1,72 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "engine": {
-    "id": "ppocr-v4-mobile",
+    "id": "ppocr-v5-mobile",
     "runtime": "onnxruntime",
     "runtime_version": "1.31.1"
   },
-  "version": "1.0.0",
-  "tag": "ocr-v1.0.0",
-  "released_at": "2026-11-09T00:00:00Z",
-  "min_app_version": "0.1.0",
-  "bundles": [
+  "version": "2.0.0",
+  "tag": "ocr-v2.0.0",
+  "min_app_version": "0.4.0",
+  "runtime": {
+    "files": ["onnxruntime.dll"],
+    "total_size": 19288888
+  },
+  "shared": {
+    "files": ["det.onnx", "cls.onnx"],
+    "total_size": 5331049
+  },
+  "packs": [
     {
-      "id": "zh_en",
-      "languages": ["zh", "en"],
-      "files": [
-        "ch_PP-OCRv4_det_infer.onnx",
-        "ch_PP-OCRv4_rec_infer.onnx",
-        "ch_ppocr_mobile_v2.0_cls_infer.onnx",
-        "onnxruntime.dll"
-      ],
-      "total_size": 35477895
+      "id": "cjk",
+      "name": "中日英繁",
+      "languages": ["zh", "zh-Hant", "en", "ja"],
+      "files": ["ch_PP-OCRv5_rec_mobile.onnx"],
+      "total_size": 16631306
+    },
+    {
+      "id": "latin",
+      "name": "Latin",
+      "languages": ["fr", "de", "es", "pt", "it", "id", "nl", "tr", "vi"],
+      "files": ["latin_PP-OCRv5_rec_mobile.onnx"],
+      "total_size": 7904513
     }
   ],
   "files": [
     {
-      "name": "ch_PP-OCRv4_det_infer.onnx",
-      "kind": "det",
-      "languages": ["*"],
-      "size": 4745517,
-      "sha256": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
-      "sources": [
-        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_det_infer.onnx",
-        "https://gitee.com/YOUR_GITEE_OWNER/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_det_infer.onnx"
-      ]
-    },
-    {
-      "name": "ch_PP-OCRv4_rec_infer.onnx",
-      "kind": "rec",
-      "languages": ["zh", "en"],
-      "size": 10857958,
-      "sha256": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
-      "sources": [
-        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx",
-        "https://gitee.com/YOUR_GITEE_OWNER/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx"
-      ]
-    },
-    {
-      "name": "ch_ppocr_mobile_v2.0_cls_infer.onnx",
-      "kind": "cls",
-      "languages": ["*"],
-      "size": 585532,
-      "sha256": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
-      "sources": [
-        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_ppocr_mobile_v2.0_cls_infer.onnx",
-        "https://gitee.com/YOUR_GITEE_OWNER/Bead/releases/download/ocr-v1.0.0/ch_ppocr_mobile_v2.0_cls_infer.onnx"
-      ]
-    },
-    {
       "name": "onnxruntime.dll",
       "kind": "runtime",
-      "languages": ["*"],
       "size": 19288888,
-      "sha256": "68d0d5f502be4509e2a16f932627a95137d748b2fae519027f80125c0b1f550b",
-      "sources": [
-        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/onnxruntime.dll",
-        "https://gitee.com/YOUR_GITEE_OWNER/Bead/releases/download/ocr-v1.0.0/onnxruntime.dll"
-      ]
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sources": ["https://example.com/onnxruntime.dll"]
+    },
+    {
+      "name": "det.onnx",
+      "kind": "det",
+      "size": 4745517,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "sources": ["https://example.com/det.onnx"]
+    },
+    {
+      "name": "cls.onnx",
+      "kind": "cls",
+      "size": 585532,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "sources": ["https://example.com/cls.onnx"]
+    },
+    {
+      "name": "ch_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 16631306,
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "sources": ["https://example.com/ch_PP-OCRv5_rec_mobile.onnx"]
+    },
+    {
+      "name": "latin_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 7904513,
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sources": ["https://example.com/latin_PP-OCRv5_rec_mobile.onnx"]
     }
   ]
 }

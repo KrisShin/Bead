@@ -13,6 +13,7 @@ pub mod download;
 pub mod infer;
 pub mod manifest;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -167,18 +168,27 @@ fn upscale_bgra(
 pub const ENGINE_SYSTEM: &str = "system";
 pub const ENGINE_BUNDLED: &str = "bundled";
 
+/// 设置页展示的一个语言包状态。
+pub struct PackStatus {
+    pub id: String,
+    pub name: String,
+    pub languages: Vec<String>,
+    pub installed: bool,
+    pub size: u64,
+}
+
 /// OCR 资产与推理的统一入口，挂在 `AppState` 上。
 pub struct Manager {
     /// 应用数据目录下的 `ocr/`；启动时由 `configure` 写入。
     dir: Mutex<PathBuf>,
     /// 当前清单：远端拉取成功则用远端，否则用编译期内置的兜底清单。
     manifest: Mutex<Manifest>,
-    /// 已加载的推理引擎；删除资产后置空，识别自动回退系统 OCR。
-    engine: Mutex<Option<Arc<infer::Engine>>>,
+    /// 已加载的语言包引擎；删除包或空闲超时后清空。
+    engines: Mutex<HashMap<String, Arc<infer::Engine>>>,
     /// 最近一次识别时间，供空闲卸载线程判断。
     last_used: Mutex<Instant>,
     installing: AtomicBool,
-    /// 最近一次可展示给设置页的失败原因（不弹提示、不写日志中的路径之外的机密）。
+    /// 最近一次可展示给设置页的失败原因。
     error: Mutex<Option<String>>,
 }
 
@@ -187,7 +197,7 @@ impl Default for Manager {
         Self {
             dir: Mutex::new(PathBuf::new()),
             manifest: Mutex::new(Manifest::builtin()),
-            engine: Mutex::new(None),
+            engines: Mutex::new(HashMap::new()),
             last_used: Mutex::new(Instant::now()),
             installing: AtomicBool::new(false),
             error: Mutex::new(None),
@@ -208,22 +218,65 @@ impl Manager {
         }
     }
 
-    /// 待安装（或已安装）的版本号。
     pub fn version(&self) -> String {
-        self.installed_manifest()
+        self.installed_dir()
             .map(|(_, manifest)| manifest.version)
             .unwrap_or_else(|| self.manifest.lock().expect("ocr manifest poisoned").version.clone())
     }
 
-    /// 需要下载的总体积；已安装时是已落盘版本的体积。
+    /// 默认安装（运行时 + 共享模型 + 默认语言包）的体积。
     pub fn total_size(&self) -> u64 {
-        self.installed_manifest()
-            .map(|(_, manifest)| manifest.total_size())
-            .unwrap_or_else(|| self.manifest.lock().expect("ocr manifest poisoned").total_size())
+        let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
+        let packs: Vec<String> = manifest
+            .default_pack()
+            .map(|pack| vec![pack.id.clone()])
+            .unwrap_or_default();
+        manifest.total_size_for(&packs)
     }
 
+    /// 运行时 + 共享模型的体积；UI 用它说明“语言包之外还要下载什么”。
+    pub fn runtime_size(&self) -> u64 {
+        let manifest = self.manifest.lock().expect("ocr manifest poisoned");
+        manifest.runtime_size() + manifest.shared.total_size
+    }
+
+    pub fn runtime_installed(&self) -> bool {
+        self.installed_dir().is_some()
+    }
+
+    /// 当前平台在清单里有运行时资产（macOS Intel 目前没有 arm64/x64 双份，
+    /// 会在这里如实返回 false，而不是等下载后加载失败）。
+    pub fn platform_supported(&self) -> bool {
+        !self
+            .manifest
+            .lock()
+            .expect("ocr manifest poisoned")
+            .runtime_files()
+            .is_empty()
+    }
+
+    /// 至少装了一个语言包才算“内置 OCR 可用”。
     pub fn installed(&self) -> bool {
-        self.installed_manifest().is_some()
+        self.pack_status().iter().any(|pack| pack.installed)
+    }
+
+    /// 语言包列表：始终以“当前清单”为准；已安装状态按磁盘文件判断。
+    pub fn pack_status(&self) -> Vec<PackStatus> {
+        let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
+        let dir = self.installed_dir().map(|(dir, _)| dir);
+        manifest
+            .packs
+            .iter()
+            .map(|pack| PackStatus {
+                id: pack.id.clone(),
+                name: pack.name.clone(),
+                languages: pack.languages.clone(),
+                installed: dir
+                    .as_ref()
+                    .is_some_and(|dir| pack_ready(dir, &manifest, pack)),
+                size: pack.total_size,
+            })
+            .collect()
     }
 
     pub fn busy(&self) -> bool {
@@ -236,31 +289,20 @@ impl Manager {
 
     /// 识别入口：只有已安装 + 已加载成功才返回文本；其他情况一律 `None`。
     ///
-    /// `language` 是卡片语言族（`zh` / `en` / `None`）。当前只有中英 bundle，
-    /// 其他语言直接放弃内置引擎，交给系统 OCR。
+    /// `language` 是卡片语言族（`zh` / `en` / `ja` / `de` 等）。按清单里的
+    /// 语言包优先匹配；没有对应包时返回 `None`，由调用方回退系统 OCR。
     pub fn recognize(&self, image: &Image, language: Option<&str>) -> Option<String> {
         if let Ok(mut last_used) = self.last_used.lock() {
             *last_used = Instant::now();
         }
-        if let Some(language) = language {
-            let supported = self
-                .manifest
-                .lock()
-                .expect("ocr manifest poisoned")
-                .supports_language(language);
-            if !supported {
-                return None;
-            }
-        }
-        let (dir, _) = self.installed_manifest()?;
-        let engine = self.engine_for(&dir)?;
+        let (dir, _) = self.installed_dir()?;
+        let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
+        let pack = select_pack(&dir, &manifest, language)?;
+        let engine = self.engine_for(&dir, &manifest, &pack)?;
         engine.recognize(image)
     }
 
-    /// 空闲超时就丢掉会话；返回是否真的卸载了。由后台低频率线程调用。
-    ///
-    /// 正在识别的调用方持有 `Arc<Engine>`，这里 take 掉只会让内存在那次识别结束后回收，
-    /// 不会中断识别。
+    /// 空闲超时就丢掉全部语言包会话；返回是否真的卸载了。
     pub fn unload_if_idle(&self) -> bool {
         let idle = self
             .last_used
@@ -270,19 +312,27 @@ impl Manager {
         if idle < IDLE_UNLOAD {
             return false;
         }
-        let mut slot = self.engine.lock().expect("ocr engine poisoned");
-        slot.take().is_some()
+        let mut engines = self.engines.lock().expect("ocr engine poisoned");
+        let had_any = !engines.is_empty();
+        engines.clear();
+        had_any
     }
 
-    fn engine_for(&self, dir: &Path) -> Option<Arc<infer::Engine>> {
-        let mut slot = self.engine.lock().expect("ocr engine poisoned");
-        if let Some(engine) = slot.as_ref() {
+    fn engine_for(
+        &self,
+        dir: &Path,
+        manifest: &Manifest,
+        pack: &manifest::Pack,
+    ) -> Option<Arc<infer::Engine>> {
+        let mut engines = self.engines.lock().expect("ocr engine poisoned");
+        if let Some(engine) = engines.get(&pack.id) {
             return Some(engine.clone());
         }
-        match infer::Engine::load(dir) {
+        let rec_name = rec_name(manifest, pack)?;
+        match infer::Engine::load(dir, rec_name) {
             Ok(engine) => {
                 let engine = Arc::new(engine);
-                *slot = Some(engine.clone());
+                engines.insert(pack.id.clone(), engine.clone());
                 *self.error.lock().expect("ocr error poisoned") = None;
                 Some(engine)
             }
@@ -293,16 +343,18 @@ impl Manager {
         }
     }
 
-    /// 已安装版本：目录中存在 `installed.json` 且清单里的每个文件尺寸都对得上。
+    /// 已安装目录：存在 `installed.json`，且运行时 / 共享模型文件尺寸都对得上。
     ///
-    /// 只做尺寸检查，不在每次读状态时重算 35MB 的 SHA256；SHA256 在安装时逐文件校验。
-    fn installed_manifest(&self) -> Option<(PathBuf, Manifest)> {
-        let dir = self.dir.lock().expect("ocr dir poisoned").clone();
-        if dir.as_os_str().is_empty() {
+    /// 语言包是否安装由 [`pack_ready`] 单独判断；旧 1.0.0 布局与 v2 布局共用
+    /// 同一个目录结构，因此升级后旧资产仍能被识别。
+    fn installed_dir(&self) -> Option<(PathBuf, Manifest)> {
+        let root = self.dir.lock().expect("ocr dir poisoned").clone();
+        if root.as_os_str().is_empty() {
             return None;
         }
+        let active = self.manifest.lock().expect("ocr manifest poisoned").clone();
         let mut candidates: Vec<(PathBuf, Manifest)> = Vec::new();
-        let entries = std::fs::read_dir(&dir).ok()?;
+        let entries = std::fs::read_dir(&root).ok()?;
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_dir() {
@@ -314,11 +366,7 @@ impl Manager {
             let Some(manifest) = Manifest::parse(&text) else {
                 continue;
             };
-            if manifest
-                .files
-                .iter()
-                .all(|file| file_size_matches(&path.join(&file.name), file.size))
-            {
+            if layer_ready(&path, &active) {
                 candidates.push((path, manifest));
             }
         }
@@ -326,17 +374,29 @@ impl Manager {
         candidates.into_iter().next()
     }
 
-    /// 阻塞式安装；进度通过回调上报（主程序把它转成 Tauri 事件）。
-    pub fn install_blocking(&self, report: impl Fn(download::Progress)) -> Result<(), String> {
+    /// 阻塞式安装：只下载运行时 + 共享模型 + `pack_ids` 选中的语言包。
+    pub fn install_blocking(
+        &self,
+        pack_ids: Vec<String>,
+        report: impl Fn(download::Progress),
+    ) -> Result<(), String> {
         let dir = self.dir.lock().expect("ocr dir poisoned").clone();
         if dir.as_os_str().is_empty() {
             return Err("OCR 目录尚未就绪".into());
         }
         let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
-        let target = dir.join(&manifest.version);
+        if manifest.runtime_files().is_empty() {
+            return Err("当前平台没有可用的 OCR 运行时".into());
+        }
+        // 已有安装目录时直接补装语言包：运行时 / 共享模型 / 已装包都会按尺寸跳过，
+        // 不因为清单版本号变化而重复下载几十 MB。
+        let target = self
+            .installed_dir()
+            .map(|(dir, _)| dir)
+            .unwrap_or_else(|| dir.join(&manifest.version));
         self.installing.store(true, Ordering::SeqCst);
         *self.error.lock().expect("ocr error poisoned") = None;
-        let result = download::install(&target, &manifest, &mut |progress| report(progress));
+        let result = download::install(&target, &manifest, &pack_ids, &mut |progress| report(progress));
         if let Err(message) = result.as_ref() {
             *self.error.lock().expect("ocr error poisoned") = Some(message.clone());
         } else {
@@ -354,16 +414,102 @@ impl Manager {
         result
     }
 
+    /// 删除一个语言包；运行时、共享模型与其他包保留。
+    pub fn remove_pack(&self, pack_id: &str) {
+        let Some((dir, _)) = self.installed_dir() else {
+            return;
+        };
+        let manifest = self.manifest.lock().expect("ocr manifest poisoned").clone();
+        let Some(pack) = manifest.pack(pack_id) else {
+            return;
+        };
+        self.engines
+            .lock()
+            .expect("ocr engine poisoned")
+            .remove(pack_id);
+        for name in &pack.files {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        *self.error.lock().expect("ocr error poisoned") = None;
+    }
+
     /// 删除全部已下载版本并卸载引擎句柄（DLL 由系统在进程退出时释放）。
     pub fn remove(&self) {
         let dir = self.dir.lock().expect("ocr dir poisoned").clone();
         // 句柄先释放，避免 Windows 上文件仍被当前进程占用。
-        *self.engine.lock().expect("ocr engine poisoned") = None;
+        self.engines.lock().expect("ocr engine poisoned").clear();
         if !dir.as_os_str().is_empty() {
             let _ = std::fs::remove_dir_all(&dir);
         }
         *self.error.lock().expect("ocr error poisoned") = None;
     }
+}
+
+/// 运行时与共享模型是否齐全。
+fn layer_ready(dir: &Path, manifest: &Manifest) -> bool {
+    let runtime = manifest.runtime_files();
+    if runtime.is_empty() {
+        return false;
+    }
+    runtime
+        .iter()
+        .chain(manifest.shared.files.iter())
+        .all(|name| {
+            manifest
+                .asset_named(name)
+                .is_some_and(|asset| file_size_matches(&dir.join(name), asset.size))
+        })
+}
+
+fn pack_ready(dir: &Path, manifest: &Manifest, pack: &manifest::Pack) -> bool {
+    pack.files.iter().all(|name| {
+        manifest
+            .asset_named(name)
+            .is_some_and(|asset| file_size_matches(&dir.join(name), asset.size))
+    })
+}
+
+fn rec_name<'a>(manifest: &'a Manifest, pack: &'a manifest::Pack) -> Option<&'a str> {
+    pack.files
+        .iter()
+        .find(|name| {
+            manifest
+                .asset_named(name)
+                .is_some_and(|asset| asset.kind == "rec")
+        })
+        .map(String::as_str)
+}
+
+/// 按语言选择已安装的语言包；无语言提示时优先默认包，再退到第一个可用包。
+fn select_pack(dir: &Path, manifest: &Manifest, language: Option<&str>) -> Option<manifest::Pack> {
+    if let Some(language) = language {
+        let family = language.split('-').next().unwrap_or(language);
+        if let Some(preferred) = manifest.pack_for_language(family) {
+            if pack_ready(dir, manifest, preferred) {
+                return Some(preferred.clone());
+            }
+        }
+        return manifest
+            .packs
+            .iter()
+            .find(|pack| {
+                pack.languages
+                    .iter()
+                    .any(|candidate| candidate == "*" || candidate == family)
+                    && pack_ready(dir, manifest, pack)
+            })
+            .cloned();
+    }
+    if let Some(default) = manifest.default_pack() {
+        if pack_ready(dir, manifest, default) {
+            return Some(default.clone());
+        }
+    }
+    manifest
+        .packs
+        .iter()
+        .find(|pack| pack_ready(dir, manifest, pack))
+        .cloned()
 }
 
 fn file_size_matches(path: &Path, size: u64) -> bool {
@@ -427,13 +573,17 @@ mod tests {
     }
 
     #[test]
-    fn builtin_manifest_lists_the_four_required_assets() {
+    fn builtin_manifest_has_v2_layers_and_language_packs() {
         let manifest = Manifest::builtin();
         assert!(manifest.asset("det").is_some());
-        assert!(manifest.asset("rec").is_some());
         assert!(manifest.asset("cls").is_some());
-        assert!(manifest.asset("runtime").is_some());
-        assert_eq!(manifest.total_size(), 35_477_895);
+        assert!(manifest.asset_named("onnxruntime.dll").is_some());
+        assert!(manifest.pack("cjk").is_some());
+        assert!(manifest.pack("latin").is_some());
+        assert_eq!(
+            manifest.asset_named("ch_PP-OCRv5_rec_mobile.onnx").map(|asset| asset.kind.as_str()),
+            Some("rec")
+        );
     }
 
     #[test]
@@ -441,18 +591,55 @@ mod tests {
         assert!(version_key("1.10.0") > version_key("1.9.9"));
     }
 
-    /// 真下载自测：联网从清单里的源拉 4 个资产并逐个校验 SHA256。
-    /// 默认忽略，避免日常测试和 CI 依赖外网与 35MB 流量。
     #[test]
-    #[ignore = "需要联网下载 35MB 资产"]
+    fn a_language_without_its_pack_is_not_selected() {
+        let json = r#"{
+          "schema_version": 2,
+          "version": "2.0.0",
+          "runtime": {"files":["rt.dll"]},
+          "shared": {"files":["det.onnx","cls.onnx"]},
+          "packs": [
+            {"id":"cjk","languages":["ja"],"files":["cjk.onnx"]},
+            {"id":"latin","languages":["de"],"files":["latin.onnx"]}
+          ],
+          "files": [
+            {"name":"rt.dll","kind":"runtime","size":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sources":["https://e/x"]},
+            {"name":"det.onnx","kind":"det","size":1,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sources":["https://e/x"]},
+            {"name":"cls.onnx","kind":"cls","size":1,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","sources":["https://e/x"]},
+            {"name":"cjk.onnx","kind":"rec","size":1,"sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","sources":["https://e/x"]},
+            {"name":"latin.onnx","kind":"rec","size":1,"sha256":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","sources":["https://e/x"]}
+          ]
+        }"#;
+        let manifest = Manifest::parse(json).expect("manifest");
+        let dir = std::env::temp_dir().join(format!("bead-ocr-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["rt.dll", "det.onnx", "cls.onnx", "cjk.onnx"] {
+            std::fs::write(dir.join(name), [0u8]).unwrap();
+        }
+        assert_eq!(select_pack(&dir, &manifest, Some("ja")).map(|p| p.id), Some("cjk".into()));
+        assert!(select_pack(&dir, &manifest, Some("de")).is_none(), "latin 未安装时不能选");
+        std::fs::write(dir.join("latin.onnx"), [0u8]).unwrap();
+        assert_eq!(
+            select_pack(&dir, &manifest, Some("de")).map(|p| p.id),
+            Some("latin".into())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真下载自测：联网拉“运行时 + 共享 + cjk 包”并逐个校验 SHA256。
+    /// 默认忽略，避免日常测试和 CI 依赖外网与 40MB 流量。
+    #[test]
+    #[ignore = "需要联网下载约 41MB 资产"]
     fn self_test_download_and_verify() {
         let dir = std::env::temp_dir().join("bead-ocr-download-selftest");
         let _ = std::fs::remove_dir_all(&dir);
         let manifest = Manifest::builtin();
         let mut seen = 0usize;
-        download::install(&dir, &manifest, &mut |_| seen += 1).expect("下载并校验失败");
+        download::install(&dir, &manifest, &["cjk".into()], &mut |_| seen += 1)
+            .expect("下载并校验失败");
         assert!(seen > 0);
-        for file in &manifest.files {
+        for file in manifest.assets_for(&["cjk".into()]) {
             assert!(dir.join(&file.name).is_file(), "{} 未落盘", file.name);
         }
         assert!(dir.join("installed.json").is_file());

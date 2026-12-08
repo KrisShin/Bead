@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { escapeHtml, renderBoard } from './render.js';
+import { setUiLanguage } from './i18n.js';
 
 const expanded = {
   view: 'expanded',
@@ -11,7 +12,21 @@ const expanded = {
   settings: { selection_enabled: false },
 };
 
+const installedPack = {
+  id: 'cjk',
+  name: '中日英繁',
+  languages: ['zh', 'en', 'ja'],
+  installed: true,
+  size: 16631306,
+};
+
+const uninstalledPack = { ...installedPack, installed: false };
+
 describe('board rendering', () => {
+  beforeEach(() => {
+    setUiLanguage('zh', 'zh-CN');
+  });
+
   it('renders one card per language with its text', () => {
     const html = renderBoard(expanded);
     expect(html.match(/<article class="card/g)).toHaveLength(2);
@@ -158,6 +173,46 @@ describe('board rendering', () => {
     expect(html).not.toContain('data-action="save-provider"');
   });
 
+  it('renders installed and available OCR language packs with per-pack actions', () => {
+    const html = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        ocr_engine: 'bundled',
+        ocr_effective_engine: 'bundled',
+        ocr_bundled_supported: true,
+        ocr_installed: true,
+        ocr_version: '2.0.0',
+        ocr_runtime_size: 24619937,
+        ocr_runtime_installed: true,
+        ocr_busy: false,
+        ocr_packs: [installedPack, { ...uninstalledPack, id: 'latin', name: 'Latin' }],
+      },
+    });
+    expect(html).toContain('data-pack-row="cjk"');
+    expect(html).toContain('data-action="ocr-remove-pack" data-pack="cjk"');
+    expect(html).toContain('data-ocr-pack="latin"');
+    expect(html).toContain('中日英繁');
+    expect(html).toContain('15.9 MB');
+    expect(html).toContain('运行时与基础模型');
+  });
+
+  it('pre-checks the default cjk pack when nothing is installed', () => {
+    const html = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        ocr_engine: 'system',
+        ocr_bundled_supported: true,
+        ocr_installed: false,
+        ocr_busy: false,
+        ocr_packs: [uninstalledPack],
+      },
+    });
+    expect(html).toMatch(/data-ocr-pack="cjk"[^>]*checked/);
+    expect(html).toContain('含运行时');
+  });
+
   it('shows the OCR download size and keeps the bundled engine disabled until installed', () => {
     const html = renderBoard({
       ...expanded,
@@ -168,6 +223,7 @@ describe('board rendering', () => {
         ocr_installed: false,
         ocr_total_size: 35477895,
         ocr_busy: false,
+        ocr_packs: [uninstalledPack],
       },
     });
     expect(html).toContain('data-ocr-engine="system"');
@@ -190,6 +246,7 @@ describe('board rendering', () => {
         ocr_total_size: 35477895,
         ocr_busy: false,
         ocr_error: 'SHA256 校验失败',
+        ocr_packs: [installedPack],
       },
     });
     expect(html).toMatch(/data-ocr-engine="bundled"[^>]*checked/);
@@ -208,6 +265,7 @@ describe('board rendering', () => {
         ocr_installed: true,
         ocr_total_size: 35477895,
         ocr_busy: false,
+        ocr_packs: [installedPack],
       },
     });
     // 自建方案：绿色「推荐」徽标（文字标识，不依赖颜色）+ 芯片图标。
@@ -287,18 +345,47 @@ describe('board rendering', () => {
     const html = renderBoard({
       ...expanded,
       languagesOpen: true,
-      settings: { selection_enabled: true, selection_anchor_supported: true },
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: true,
+        selection_hotkey_supported: true,
+        selection_accessibility_granted: true,
+      },
     });
     expect(html).not.toContain('data-setting="selection_anchor_enabled"');
-    expect(html).toContain('开启后划词即显示翻译图标');
-    expect(html).not.toContain('当前平台不支持划词图标');
+    expect(html).toContain('划词（快捷键触发取词）');
+    expect(html).not.toContain('当前平台暂不支持划词取词');
+    expect(html).not.toMatch(/data-setting="selection_enabled"[^>]*disabled/);
 
+    // Linux：没有全局热键，也没有图标：整个划词开关禁用并说明。
     const unsupported = renderBoard({
       ...expanded,
       languagesOpen: true,
-      settings: { selection_enabled: true, selection_anchor_supported: false },
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: false,
+        selection_hotkey_supported: false,
+      },
     });
-    expect(unsupported).toContain('当前平台不支持划词图标');
+    expect(unsupported).toContain('当前平台暂不支持划词取词');
+    expect(unsupported).toMatch(/data-setting="selection_enabled"[^>]*disabled/);
+    // 面板头也不给假开关：没有全局热键时按钮同样置灰。
+    expect(unsupported).toMatch(/data-action="selection-toggle"[^>]*disabled/);
+
+    // macOS：快捷键可用、自动图标不可用；权限未授予时额外给出明确指引。
+    const mac = renderBoard({
+      ...expanded,
+      languagesOpen: true,
+      settings: {
+        selection_enabled: true,
+        selection_anchor_supported: false,
+        selection_hotkey_supported: true,
+        selection_accessibility_granted: false,
+      },
+    });
+    expect(mac).not.toMatch(/data-setting="selection_enabled"[^>]*disabled/);
+    expect(mac).toContain('自动选区图标暂不可用');
+    expect(mac).toContain('辅助功能');
   });
 
   it('surfaces a failed selection watcher instead of silently doing nothing', () => {
@@ -358,8 +445,15 @@ describe('board rendering', () => {
     expect(html).not.toContain('data-setting="selection_keyboard_fallback"');
     expect(html).not.toContain('启动时检查更新');
     expect(html).not.toContain('朗读语速');
-    // 在线兜底的隐私披露仍要保留：开关没了，但行为仍会把文本发出去。
-    expect(html).toContain('缺少音色时才把卡片文本发送给在线朗读服务');
+    // 朗读已改为纯本地：设置页必须明确不再把文本发往在线服务。
+    expect(html).toContain('朗读只使用本机已安装的语音包，不联网');
+    expect(html).not.toContain('在线朗读服务');
+  });
+
+  it('hides the read-aloud button by default so only local voices can reveal it', () => {
+    const html = renderBoard(expanded);
+    expect(html).toContain('data-action="speak"');
+    expect(html).toMatch(/data-action="speak"[^>]*hidden/);
   });
 
   // --- 新增功能测试 ---
@@ -481,6 +575,7 @@ describe('board rendering', () => {
     const html = renderBoard({ ...expanded, historyOpen: true, historyItems: [] });
     expect(html).toContain('history__empty');
     expect(html).toContain('还没有翻译历史');
+    expect(html).toContain('Bead · TopUtils 出品');
     expect(html).toContain('data-action="clear-history"');
     expect(html.match(/data-action="apply-history"/g)).toBeNull();
   });
@@ -500,5 +595,18 @@ describe('board rendering', () => {
   it('offers a clear-history entry in the settings section', () => {
     const html = renderBoard({ ...expanded, languagesOpen: true });
     expect(html).toContain('data-action="clear-history"');
+  });
+
+  it('links the product site and the TopUtils site in the settings about block', () => {
+    const html = renderBoard({ ...expanded, languagesOpen: true });
+    expect(html).toContain('board__about');
+    // 左：产品官网；右：TopUtils 主站。由 tauri-plugin-opener 接管
+    // target="_blank" 的点击，WebView 自身不导航。
+    expect(html).toContain('href="https://bead.toputils.top"');
+    expect(html).toContain('>Bead 官网</a>');
+    expect(html).toContain('href="https://toputils.top"');
+    expect(html).toContain('>toputils.top</a>');
+    expect(html.match(/target="_blank"/g)).toHaveLength(2);
+    expect(html).not.toContain('data-action="open-site"');
   });
 });

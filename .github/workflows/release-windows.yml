@@ -112,7 +112,8 @@ jobs:
     name: gitee release mirror
     needs: windows
     # 与构建 job 同一道闸：只镜像软件版本（v*）；ocr-v* 是模型资源发布，不在这里搬运。
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    # 预览版（prerelease）只发 GitHub：Gitee 上只保留最新正式版，不能把预览版推成“最新”。
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease)
     runs-on: windows-latest
     # 镜像只读 GitHub：不需要、也不该拿写权限。
     permissions:

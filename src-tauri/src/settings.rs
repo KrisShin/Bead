@@ -27,6 +27,10 @@ pub struct AppSettings {
     pub provider: ProviderConfig,
     #[serde(default = "default_languages")]
     pub languages: Vec<String>,
+    /// 界面语言：`auto` 跟随系统，或 `zh` / `en`。前端负责把 auto 解析成实际语言，
+    /// 后端只做持久化与白名单校验。
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     /// 划词默认关闭（规范：默认被动；开启后快捷键触发取词）。
     #[serde(default)]
     pub selection_enabled: bool,
@@ -77,6 +81,10 @@ fn default_languages() -> Vec<String> {
     vec!["zh".into(), "en".into(), "ja".into()]
 }
 
+fn default_ui_language() -> String {
+    "auto".into()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -85,6 +93,7 @@ impl Default for AppSettings {
             leave_grace_ms: default_leave_grace(),
             provider: ProviderConfig::default(),
             languages: default_languages(),
+            ui_language: default_ui_language(),
             selection_enabled: false,
             selection_hotkey: default_hotkey(),
             selection_anchor_enabled: false,
@@ -156,6 +165,7 @@ mod tests {
                 base_url: String::new(),
             },
             languages: vec!["zh".into(), "de".into()],
+            ui_language: "en".into(),
         };
         save(&dir, &settings).unwrap();
         let loaded = load(&dir);
@@ -164,6 +174,7 @@ mod tests {
         assert_eq!(loaded.provider.engine, bead_providers::Engine::Zhipu);
         assert_eq!(loaded.provider.api_key, "key-1");
         assert_eq!(loaded.languages, vec!["zh".to_string(), "de".to_string()]);
+        assert_eq!(loaded.ui_language, "en");
         assert_eq!(loaded.capsule_anchor, Some((100, 100)));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -206,6 +217,7 @@ mod tests {
         let loaded = load(&dir);
         assert!(!loaded.auto_read_clipboard);
         assert_eq!(loaded.hover_delay_ms, 400); // 缺失字段回落默认
+        assert_eq!(loaded.ui_language, "auto");
         assert_eq!(loaded.provider.engine, bead_providers::Engine::DeepL);
         std::fs::remove_dir_all(&dir).ok();
     }

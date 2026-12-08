@@ -1,0 +1,108 @@
+name: release-macos
+
+# macOS 预览构建：Release 发布后产出未签名的 .app.zip / .dmg，连同分架构校验和
+# 挂到同一个 Release。
+#
+# 触发与 release-windows 一致：
+#   - release: published —— 主路径（workflow 文件必须在默认分支 main 上）；
+#   - workflow_dispatch —— 手动重跑，填已存在的 tag。
+#
+# 红线：无签名、无公证、无签名 secrets；不做单文件/自解压。
+# 产物：Bead_<version>_aarch64.dmg / Bead_<version>_x64.dmg + .app.zip，
+#       校验和单独命名（SHA256SUMS-macos-<arch>），不与 Windows 的 SHA256SUMS 冲突。
+#
+# 预览期只在 GitHub 发布；Gitee 镜像由 release-windows 的 sync-gitee job 负责，
+# 该 job 对 prerelease 跳过（见其 if 条件）。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要上传产物的 Release tag（必须已存在，例如 v0.4.0）"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-macos-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.arch }} dmg
+    # 只对软件版本 Release（tag 形如 v*）构建；ocr-v* 资源发布不触发。
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple Silicon 与 Intel 各用原生 runner，避免交叉编译工具链差异。
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Install frontend deps
+        run: npm ci --no-audit --no-fund
+
+      # 不设置签名身份：Tauri 在找不到证书时产出未签名（ad-hoc）的 .app / .dmg。
+      - name: Build (tauri build)
+        run: npx tauri build
+
+      - name: Upload dmg, app zip and checksums to release
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+
+          # 只用 POSIX find / ls：macOS 的 BSD find 没有 GNU 的 -maxdepth。
+          dmg="$(find target/release/bundle/dmg -type f -name '*.dmg' | head -n 1)"
+          if [ -z "$dmg" ]; then
+            echo "未找到 dmg：target/release/bundle/dmg" >&2
+            exit 1
+          fi
+
+          # .app 是目录，Release 不能直接挂目录：压成 zip 一并提供。
+          app="$(ls -d target/release/bundle/macos/*.app 2>/dev/null | head -n 1 || true)"
+          assets=("$dmg")
+          if [ -n "$app" ]; then
+            app_zip="target/release/bundle/macos/$(basename "$app" .app)_${ARCH}.zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$app_zip"
+            assets+=("$app_zip")
+          fi
+
+          # 校验和只写文件名，不带构建目录：用户下载后可原地
+          # `shasum -a 256 -c SHA256SUMS-macos-<arch>`。
+          checksum_file="SHA256SUMS-macos-${ARCH}"
+          : > "$checksum_file"
+          for asset in "${assets[@]}"; do
+            digest="$(shasum -a 256 "$asset" | cut -d' ' -f1)"
+            printf '%s  %s\n' "$digest" "$(basename "$asset")" >> "$checksum_file"
+          done
+          cat "$checksum_file"
+
+          gh release upload "$TAG" "${assets[@]}" "$checksum_file" \
+            --clobber --repo "$GITHUB_REPOSITORY"

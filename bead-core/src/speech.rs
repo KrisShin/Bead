@@ -10,6 +10,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::document::Lang;
 
@@ -25,6 +26,12 @@ pub enum SpeechError {
 /// 在线 TTS：返回音频字节（mp3）。
 pub trait OnlineTts: Send + Sync {
     fn fetch(&self, language: &Lang, text: &str) -> Result<Vec<u8>, SpeechError>;
+
+    /// 单次请求允许的最大字符数。不同在线源的上限不同（Google 200、百度 400），
+    /// 切块必须跟随实际生效的源；默认沿用 Google 的 200。
+    fn max_chunk_chars(&self, _language: &Lang) -> usize {
+        ONLINE_CHUNK_CHARS
+    }
 }
 
 /// 系统已安装的一个音色。`culture` 是 BCP-47 形式（如 `zh-CN`）。
@@ -44,25 +51,83 @@ pub struct SpeechProfile {
 }
 
 impl SpeechProfile {
-    /// 在线音频是预渲染产物，语速由前端倍速控制；`rate` 仍入键，避免参数变化后
-    /// 命中旧文件造成「语速设置看起来没生效」的错觉。
-    pub fn online(rate: i32) -> Self {
+    /// 在线音频是预渲染产物，源端不吞语速参数，前端播放也不改采样率；
+    /// 因此 `rate` 不参与缓存键——否则每次改语速都会重复下载同一段音频。
+    pub fn online() -> Self {
         Self {
-            backend: "google".into(),
+            backend: "online".into(),
             voice_id: String::new(),
-            rate,
+            rate: 0,
         }
     }
+}
+
+/// 在线朗读缓存默认上限：长文本逐块缓存，没有上限会一直涨。
+pub const DEFAULT_CACHE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 一次朗读从开始取音频到结束的总预算。单块有自己的超时，但多块串行时
+/// 没有总预算会让断网下的长文本等上十几秒；超过就明确报错。
+pub const DEFAULT_ONLINE_BUDGET: Duration = Duration::from_secs(20);
+
+/// 剥掉 MP3 的 ID3v2 头；不是 ID3 或长度不合法时原样返回。
+///
+/// 多块音频拼接时只有第一块的头需要保留。Google 的每块响应都可能带 ID3，
+/// 直接拼接会让播放器在块边界重置解码器，听起来像卡顿或爆音。
+pub fn strip_id3(bytes: &[u8]) -> &[u8] {
+    if bytes.len() < 10 || &bytes[..3] != b"ID3" {
+        return bytes;
+    }
+    // ID3v2 的 4 字节大小是 synchsafe 编码：每个字节只用低 7 位。
+    let size = ((bytes[6] as usize & 0x7f) << 21)
+        | ((bytes[7] as usize & 0x7f) << 14)
+        | ((bytes[8] as usize & 0x7f) << 7)
+        | (bytes[9] as usize & 0x7f);
+    let footer = if bytes[5] & 0x10 != 0 { 10 } else { 0 };
+    let total = 10 + size + footer;
+    if total <= bytes.len() {
+        &bytes[total..]
+    } else {
+        bytes
+    }
+}
+
+/// 把一块音频追加到完整流：第一块保留 ID3 头，后续块一律剥掉。
+pub fn append_mp3(destination: &mut Vec<u8>, part: &[u8]) {
+    let part = if destination.is_empty() {
+        part
+    } else {
+        strip_id3(part)
+    };
+    destination.extend_from_slice(part);
 }
 
 pub struct SpeechManager<O: OnlineTts> {
     online: O,
     cache_dir: PathBuf,
+    cache_limit: u64,
+    total_budget: Duration,
 }
 
 impl<O: OnlineTts> SpeechManager<O> {
     pub fn new(online: O, cache_dir: PathBuf) -> Self {
-        Self { online, cache_dir }
+        Self {
+            online,
+            cache_dir,
+            cache_limit: DEFAULT_CACHE_BYTES,
+            total_budget: DEFAULT_ONLINE_BUDGET,
+        }
+    }
+
+    /// 测试和小容量场景用；运行时使用默认 50MB。
+    pub fn with_cache_limit(mut self, bytes: u64) -> Self {
+        self.cache_limit = bytes.max(1);
+        self
+    }
+
+    /// 测试用；运行时使用默认 20s。
+    pub fn with_total_budget(mut self, budget: Duration) -> Self {
+        self.total_budget = budget.max(Duration::from_millis(1));
+        self
     }
 
     pub fn cache_path(&self, language: &Lang, text: &str, profile: &SpeechProfile) -> PathBuf {
@@ -88,11 +153,18 @@ impl<O: OnlineTts> SpeechManager<O> {
             return Ok(path);
         }
 
-        let chunks = chunk_text(text, ONLINE_CHUNK_CHARS);
+        let limit = self.online.max_chunk_chars(language).max(1);
+        let chunks = chunk_text(text, limit);
+        let started = std::time::Instant::now();
         let mut bytes = Vec::new();
         for chunk in &chunks {
-            let mut part = self.online.fetch(language, chunk)?;
-            bytes.append(&mut part);
+            if started.elapsed() >= self.total_budget {
+                return Err(SpeechError::OnlineFailed(
+                    "在线朗读超时（文本过长或网络不可达）".into(),
+                ));
+            }
+            let part = self.online.fetch(language, chunk)?;
+            append_mp3(&mut bytes, &part);
         }
         if bytes.is_empty() {
             return Err(SpeechError::OnlineFailed("在线朗读返回空音频".into()));
@@ -113,7 +185,48 @@ impl<O: OnlineTts> SpeechManager<O> {
                 return Err(SpeechError::OnlineFailed("缓存落盘失败".into()));
             }
         }
+        self.evict_cache(&path);
         Ok(path)
+    }
+
+    /// 把缓存目录压回上限：按修改时间从旧到新删除，当前请求的文件永不删。
+    ///
+    /// 只统计 `.mp3`；`.part` 是写了一半的临时文件，由写入方自己清理。
+    fn evict_cache(&self, keep: &Path) {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return;
+        };
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.extension().and_then(|value| value.to_str()) != Some("mp3") {
+                    return None;
+                }
+                let metadata = entry.metadata().ok()?;
+                Some((
+                    path,
+                    metadata.len(),
+                    metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
+                ))
+            })
+            .collect();
+        let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+        if total <= self.cache_limit {
+            return;
+        }
+        files.sort_by_key(|(_, _, modified)| *modified);
+        for (path, size, _) in files {
+            if total <= self.cache_limit {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
     }
 }
 
@@ -270,6 +383,7 @@ mod tests {
         fail: bool,
         calls: Mutex<Vec<String>>,
         bytes: Vec<u8>,
+        max_chars: usize,
     }
 
     impl OnlineTts for FakeOnline {
@@ -281,6 +395,10 @@ mod tests {
                 Ok(self.bytes.clone())
             }
         }
+
+        fn max_chunk_chars(&self, _language: &Lang) -> usize {
+            self.max_chars
+        }
     }
 
     fn manager(fail: bool, dir: PathBuf) -> SpeechManager<FakeOnline> {
@@ -289,6 +407,7 @@ mod tests {
                 fail,
                 calls: Mutex::new(Vec::new()),
                 bytes: b"mp3-bytes".to_vec(),
+                max_chars: ONLINE_CHUNK_CHARS,
             },
             dir,
         )
@@ -319,7 +438,7 @@ mod tests {
     fn online_success_downloads_and_caches_the_audio() {
         let dir = temp_dir("online");
         let manager = manager(false, dir.clone());
-        let profile = SpeechProfile::online(0);
+        let profile = SpeechProfile::online();
         let path = manager
             .request(&Lang::new("en"), "Hello", &profile)
             .unwrap();
@@ -332,7 +451,7 @@ mod tests {
     fn the_same_profile_hits_the_cache_without_a_second_online_request() {
         let dir = temp_dir("cache");
         let manager = manager(false, dir.clone());
-        let profile = SpeechProfile::online(0);
+        let profile = SpeechProfile::online();
         let first = manager.request(&Lang::new("en"), "Hello", &profile).unwrap();
         let second = manager.request(&Lang::new("en"), "Hello", &profile).unwrap();
         assert_eq!(first, second);
@@ -344,7 +463,7 @@ mod tests {
     fn different_languages_cache_separately_for_the_same_text() {
         let dir = temp_dir("langs");
         let manager = manager(false, dir.clone());
-        let profile = SpeechProfile::online(0);
+        let profile = SpeechProfile::online();
         let en = manager.request(&Lang::new("en"), "Hello", &profile).unwrap();
         let ja = manager.request(&Lang::new("ja"), "Hello", &profile).unwrap();
         assert_ne!(en, ja);
@@ -352,14 +471,14 @@ mod tests {
     }
 
     #[test]
-    fn changing_rate_or_backend_changes_the_cache_key() {
+    fn online_cache_ignores_rate_but_follows_backend() {
         let dir = temp_dir("profile");
         let manager = manager(false, dir.clone());
         let fast = manager
-            .request(&Lang::new("en"), "Hello", &SpeechProfile::online(0))
+            .request(&Lang::new("en"), "Hello", &SpeechProfile::online())
             .unwrap();
         let slow = manager
-            .request(&Lang::new("en"), "Hello", &SpeechProfile::online(5))
+            .request(&Lang::new("en"), "Hello", &SpeechProfile::online())
             .unwrap();
         let other = manager
             .request(
@@ -372,8 +491,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_ne!(fast, slow);
-        assert_ne!(fast, other);
+        assert_eq!(fast, slow, "在线音频与语速无关，缓存键不应随 rate 变化");
+        assert_ne!(fast, other, "换后端必须重新取音频");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -383,7 +502,7 @@ mod tests {
         let manager = manager(false, dir.clone());
         let text = format!("{}{}{}", "第一句。".repeat(80), "Second. ".repeat(80), "第三句。".repeat(80));
         let path = manager
-            .request(&Lang::new("zh"), &text, &SpeechProfile::online(0))
+            .request(&Lang::new("zh"), &text, &SpeechProfile::online())
             .unwrap();
         assert!(path.exists());
         let calls = manager.online.calls.lock().unwrap().clone();
@@ -404,9 +523,161 @@ mod tests {
         let dir = temp_dir("fail");
         let manager = manager(true, dir.clone());
         assert!(manager
-            .request(&Lang::new("en"), "Hello", &SpeechProfile::online(0))
+            .request(&Lang::new("en"), "Hello", &SpeechProfile::online())
             .is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_provider_chunk_limit_is_used_instead_of_the_global_200() {
+        let dir = temp_dir("provider-limit");
+        let manager = SpeechManager::new(
+            FakeOnline {
+                fail: false,
+                calls: Mutex::new(Vec::new()),
+                bytes: b"mp3".to_vec(),
+                max_chars: 400,
+            },
+            dir.clone(),
+        );
+        let text = "a".repeat(350);
+        manager
+            .request(&Lang::new("zh"), &text, &SpeechProfile::online())
+            .unwrap();
+        let calls = manager.online.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "400 上限下 350 字符不应被切块");
+        assert_eq!(calls[0].chars().count(), 350);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn later_chunks_do_not_repeat_the_id3_header() {
+        let dir = temp_dir("id3-chunks");
+        let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        bytes.extend_from_slice(b"audio");
+        let manager = SpeechManager::new(
+            FakeOnline {
+                fail: false,
+                calls: Mutex::new(Vec::new()),
+                bytes,
+                max_chars: 200,
+            },
+            dir.clone(),
+        );
+        let path = manager
+            .request(&Lang::new("en"), &"a".repeat(450), &SpeechProfile::online())
+            .unwrap();
+        let audio = std::fs::read(&path).unwrap();
+        let header_count = audio
+            .windows(3)
+            .filter(|window| window == b"ID3")
+            .count();
+        assert_eq!(header_count, 1, "后续块必须剥掉 ID3 头，只保留第一块");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn empty_audio_is_an_error_instead_of_a_cached_empty_file() {
+        let dir = temp_dir("empty-audio");
+        let manager = SpeechManager::new(
+            FakeOnline {
+                fail: false,
+                calls: Mutex::new(Vec::new()),
+                bytes: Vec::new(),
+                max_chars: 200,
+            },
+            dir.clone(),
+        );
+        assert!(manager
+            .request(&Lang::new("en"), "Hello", &SpeechProfile::online())
+            .is_err());
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cache_eviction_keeps_total_under_the_cap_and_keeps_the_new_file() {
+        let dir = temp_dir("cache-cap");
+        let manager = SpeechManager::new(
+            FakeOnline {
+                fail: false,
+                calls: Mutex::new(Vec::new()),
+                bytes: vec![0u8; 200],
+                max_chars: 200,
+            },
+            dir.clone(),
+        )
+        .with_cache_limit(300);
+        for text in ["first", "second", "third"] {
+            manager
+                .request(&Lang::new("en"), text, &SpeechProfile::online())
+                .unwrap();
+            // 让三个文件的 mtime 明确分开，避免同毫秒内排序不稳定导致断言抖动。
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let total: u64 = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum();
+        assert!(total <= 300, "缓存总量 {total} 超过上限 300");
+        let latest = manager.cache_path(
+            &Lang::new("en"),
+            "third",
+            &SpeechProfile::online(),
+        );
+        assert!(latest.exists(), "刚写入的文件不能被清理掉");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct SlowOnline {
+        delay: std::time::Duration,
+        calls: Mutex<usize>,
+    }
+
+    impl OnlineTts for SlowOnline {
+        fn fetch(&self, _language: &Lang, _text: &str) -> Result<Vec<u8>, SpeechError> {
+            *self.calls.lock().unwrap() += 1;
+            std::thread::sleep(self.delay);
+            Ok(b"mp3".to_vec())
+        }
+    }
+
+    #[test]
+    fn a_long_request_stops_at_the_total_budget() {
+        let dir = temp_dir("budget");
+        let manager = SpeechManager::new(
+            SlowOnline {
+                delay: std::time::Duration::from_millis(30),
+                calls: Mutex::new(0),
+            },
+            dir.clone(),
+        )
+        .with_total_budget(std::time::Duration::from_millis(50));
+        let error = manager
+            .request(&Lang::new("en"), &"a".repeat(450), &SpeechProfile::online())
+            .unwrap_err();
+        assert!(matches!(error, SpeechError::OnlineFailed(ref message) if message.contains("超时")));
+        assert!(
+            *manager.online.calls.lock().unwrap() <= 2,
+            "超过总预算后不应继续请求后续块"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn strip_id3_leaves_non_id3_audio_untouched() {        assert_eq!(strip_id3(b"\xff\xfb\x90\x64"), b"\xff\xfb\x90\x64");
+        assert_eq!(strip_id3(b"ID3"), b"ID3");
+        assert_eq!(strip_id3(b"plain-mp3"), b"plain-mp3");
+    }
+
+    #[test]
+    fn strip_id3_removes_the_declared_tag_size() {
+        let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x05".to_vec();
+        bytes.extend_from_slice(b"abcde");
+        bytes.extend_from_slice(b"audio");
+        assert_eq!(strip_id3(&bytes), b"audio");
     }
 
     #[test]

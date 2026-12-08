@@ -9,6 +9,7 @@
 // 4) 计时只把 hover / grace 的 tick 与 400ms 编辑防抖送给 Rust，业务判断全在 Rust。
 
 import { renderBoard } from './render.js';
+import { setUiLanguage, t } from './i18n.js';
 import { createPanelWidthTracker, flipOffsets, planPanelResize } from './panel-sync.js';
 import {
   canStartCardDrag,
@@ -51,6 +52,7 @@ let focusCollapseSent = false;
 // 点「清空」会先让正在编辑的卡片失焦；这个窗口内的 blur 不得把旧文本再提交回去。
 let suppressCommit = false;
 let lastBoardHtml = null;
+let appliedUiLanguage = null;
 let lastView = null;
 let languagesOpen = false;
 // 历史列表是设置面板同级的内联面板：打开时卡片区隐藏，不浮在卡片编辑区上。
@@ -90,7 +92,7 @@ const SNAPSHOT_VIEW = {
     { lang: 'ja', text: '[ja] 你好世界', status: 'idle', authoritative: false },
     { lang: 'zh', text: '你好世界', status: 'idle', authoritative: true },
   ],
-  settings: { hover_delay_ms: 400, leave_grace_ms: 800 },
+  settings: { hover_delay_ms: 400, leave_grace_ms: 800, ui_language: 'zh' },
 };
 
 async function send(intent, payload = {}) {
@@ -714,8 +716,18 @@ boardHost.addEventListener('transitionend', (event) => {
   if (phase === 'closing') finishCollapse(phaseSeq);
 });
 
+/** 应用界面语言：auto 跟随系统；文案变化时强制下一次整板重绘。 */
+function applyUiLanguage(view) {
+  const preference = view?.settings?.ui_language ?? 'auto';
+  const next = setUiLanguage(preference);
+  if (next === appliedUiLanguage) return;
+  appliedUiLanguage = next;
+  lastBoardHtml = null;
+}
+
 function draw(view) {
   if (!view || typeof view !== 'object') return;
+  applyUiLanguage(view);
   if (panelAnimating) {
     if (view.view === 'expanded') {
       // 增删补间期间到达的快照只记下，动画收尾后再补一次，避免打断窗口时序。
@@ -877,10 +889,13 @@ function applySpeechUi() {
     const button = card.querySelector('[data-action="speak"]');
     if (!button) continue;
     const playing = speakingLang === lang;
+    // 只显示本机有语音包的语言：能力未知或没有本地音色时隐藏按钮，不走在线朗读。
+    const hasLocalVoice = !!capability && capability.enabled && capability.backend === 'local';
+    button.hidden = !hasLocalVoice;
+    button.disabled = !hasLocalVoice;
     button.classList.toggle('is-speaking', playing);
-    button.classList.toggle('is-online', !!capability && capability.backend === 'online');
-    button.disabled = !!capability && !capability.enabled;
-    button.title = playing ? '停止朗读' : capability?.reason || '朗读';
+    button.classList.toggle('is-online', false);
+    button.title = playing ? t('speech.stop') : capability?.reason || t('speech.read');
     button.setAttribute('aria-pressed', playing ? 'true' : 'false');
   }
 }
@@ -906,14 +921,14 @@ function pauseSpeechAudio() {
 
 function playSpeechFile(result) {
   if (!convertFileSrc) {
-    showSpeechHint('当前环境无法播放在线朗读音频');
+    showSpeechHint(t('speech.env_unsupported'));
     return;
   }
   let url;
   try {
     url = convertFileSrc(result.url);
   } catch (error) {
-    showSpeechHint(`朗读文件不可用：${error}`);
+    showSpeechHint(t('speech.file_unavailable', { error }));
     return;
   }
   if (!currentAudio) currentAudio = new Audio();
@@ -931,24 +946,24 @@ function playSpeechFile(result) {
   };
   currentAudio.onerror = () => {
     currentAudio.onerror = null;
-    showSpeechHint('在线朗读音频播放失败');
+    showSpeechHint(t('speech.play_failed'));
     if (invoke) {
       invoke('speech_failed', {
         ticket: result.ticket,
         lang: result.lang,
-        message: '在线朗读音频播放失败',
+        message: t('speech.play_failed'),
       }).catch(() => {});
     }
     speakingLang = null;
     applySpeechUi();
   };
   currentAudio.play().catch((error) => {
-    showSpeechHint(`在线朗读音频播放失败：${error}`);
+    showSpeechHint(t('speech.play_failed_detail', { error }));
     if (invoke) {
       invoke('speech_failed', {
         ticket: result.ticket,
         lang: result.lang,
-        message: `在线朗读音频播放失败：${error}`,
+        message: t('speech.play_failed_detail', { error }),
       }).catch(() => {});
     }
     speakingLang = null;
@@ -1002,13 +1017,13 @@ async function speakCard(lang) {
   try {
     result = await invoke('speak_card', { lang });
   } catch (error) {
-    if (seq === speechSeq) showSpeechHint(`朗读请求失败：${error}`);
+    if (seq === speechSeq) showSpeechHint(t('speech.request_failed', { error }));
     return;
   }
   if (seq !== speechSeq || !result) return;
   if (result.kind === 'cancelled') return;
   if (result.kind === 'error' || result.kind === 'unavailable' || result.kind === 'empty') {
-    showSpeechHint(result.error || '当前无法朗读');
+    showSpeechHint(result.error || t('speech.unavailable'));
     refreshSpeechCapabilities();
     return;
   }
@@ -1037,7 +1052,7 @@ async function ocrPasteIntoCard(lang, entry) {
   } catch (error) {
     console.warn('[bead] paste-ocr', error);
     if (pasteMedia.get(lang) === entry) {
-      entry.message = '识别失败';
+      entry.message = t('paste.failed');
       entry.pending = false;
       applyPasteThumbs();
     }
@@ -1045,7 +1060,7 @@ async function ocrPasteIntoCard(lang, entry) {
   }
   if (pasteMedia.get(lang) !== entry) return; // 期间又粘了新图，旧结果作废
   if (typeof text !== 'string' || !text.trim()) {
-    entry.message = '未识别到文字';
+    entry.message = t('paste.empty');
     entry.pending = false;
     applyPasteThumbs();
     return;
@@ -1106,6 +1121,8 @@ async function saveSettings() {
     selection_enabled: checked('selection_enabled'),
     selection_hotkey:
       boardHost.querySelector('[data-setting="selection_hotkey"]')?.value ?? '',
+    ui_language:
+      boardHost.querySelector('[data-setting="ui_language"]')?.value ?? 'auto',
   });
   await refreshSpeechCapabilities();
   return view;
@@ -1172,8 +1189,15 @@ root.addEventListener('click', (event) => {
     case 'check-updates':
       send('check_updates');
       break;
-    case 'ocr-install':
-      send('ocr_install');
+    case 'ocr-install': {
+      const packs = [...boardHost.querySelectorAll('[data-ocr-pack]:checked')].map(
+        (input) => input.dataset.ocrPack,
+      );
+      if (packs.length) send('ocr_install', { packs });
+      break;
+    }
+    case 'ocr-remove-pack':
+      send('ocr_remove_pack', { pack: button.dataset.pack });
       break;
     case 'ocr-remove':
       send('ocr_remove');
@@ -1512,7 +1536,7 @@ root.addEventListener('paste', (event) => {
   if (previous?.url) URL.revokeObjectURL(previous.url);
   // 归属文本取自当前快照：识别完成前它就是这张缩略图对应的内容，识别失败时也用它判定过期。
   const baseline = lastView?.cards?.find((card) => card.lang === lang)?.text ?? '';
-  const entry = { url: URL.createObjectURL(file), message: '识别中…', text: baseline, pending: true };
+  const entry = { url: URL.createObjectURL(file), message: t('paste.pending'), text: baseline, pending: true };
   pasteMedia.set(lang, entry);
   applyPasteThumbs();
   ocrPasteIntoCard(lang, entry).catch(() => {});
@@ -1719,7 +1743,7 @@ if (listen) {
     const status = boardHost.querySelector('[data-ocr-status]');
     if (!status) return;
     const percent = payload.total ? Math.floor((payload.overall / payload.total) * 100) : 0;
-    const phase = payload.phase === 'verifying' ? '校验' : '下载';
+    const phase = payload.phase === 'verifying' ? t('ocr.progress_verify') : t('ocr.progress_download');
     status.textContent = `${phase} ${payload.file} · ${percent}%`;
   }).catch(() => {});
 }

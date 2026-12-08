@@ -1,13 +1,60 @@
 # 更新日志
 
-## 0.3.5 - 2026-12-08
+## 0.4.1 - 2026-12-08
 
 ### 变更
 
 - 品牌 Logo 更新为带 TopUtils 角标的版本：右下角白色圆底、内嵌 TopUtils 图形标。
   原始 Logo 归档到 `docs/assets/logo-original.png`，不再作为正式 Logo 使用。
-  程序代码与 0.3.4 一致。
-- 仓库整理：移除 `demo/` 探针与 `.scratch/` 草稿文件。不影响安装包与运行时行为。
+- 仓库整理：移除 `demo/` 探针目录与已归档的 `.scratch/` 草稿文件，不影响安装包与运行时行为。
+
+## 0.4.0 - 2026-12-04（预览）
+
+> 预览版：只发 GitHub prerelease，Gitee 不镜像。Windows 产出 NSIS 安装器；
+> macOS 产出未签名的 `.dmg` / `.app.zip`（Apple Silicon 与 Intel 各一份），
+> 未实机验证。Linux 暂无安装包。
+
+### 变更
+
+- 版本号统一为 `0.4.0`。
+- 面板左上角标题改为「Bead · TopUtils」；窗口标题、HTML title 同步。
+- 设置页新增「界面语言」：跟随系统 / 简体中文 / English，默认跟随系统；
+  `auto` 由前端按 `navigator.language` 解析，设置写入 `settings.json`。
+- 外部链接改用 `tauri-plugin-opener`：`target="_blank"` 的 http/https 链接由插件交给系统浏览器，移除手写 cmd / ShellExecuteW 路径。
+- 设置页底部改为两个可点击入口：左侧「Bead 官网」打开 `https://bead.toputils.top`，
+  右侧「toputils.top」打开 TopUtils 主站；由 `tauri-plugin-opener` 交给系统浏览器，
+  WebView 自身不导航。
+- 应用 identifier 从 `dev.bead.app` 改为 `top.toputils.bead`，消除 Tauri 打包时
+  「identifier 以 .app 结尾」警告；旧目录（`dev.bead.app`）存在时继续沿用，
+  设置、历史与已下载 OCR 资产不会因升级丢失。
+- **朗读改为纯本地**：只使用系统已安装的语音包；没有对应音色的卡片不再显示朗读按钮，
+  也不回退到百度/Google 在线朗读。设置页隐私文案改为“只使用本机语音包，不联网”。
+- **macOS M1（预览，未实机验证）**：OCR runtime 按平台拆分，新增 macOS arm64
+  `libonnxruntime.dylib`；剪贴板图片读图接入、本地朗读改用 `say`、Accessory 策略与
+  模板托盘图标、启动日志落到 `~/Library/Logs/Bead`。
+- **macOS M2（预览，未实机验证）**：快捷键取词接入 Carbon 全局热键 + Accessibility
+  读取选区；目标控件不暴露 AX 文本时回退模拟 Cmd+C 并恢复剪贴板；未授予辅助功能权限时
+  设置页明确提示并引导到系统设置。自动选区图标与系统 OCR 仍未接入，设置页如实标注。
+- **macOS Intel**：新增 `libonnxruntime-x86_64.dylib`（ONNX Runtime 1.23.2，Intel Mac
+  上游最后一个版本）；`ort` 的 api 级别从 31 降到 23 以兼容该运行时，推理链路只用到
+  1.17 已有的 Session/Value。macOS arm64 与 Windows 继续使用 1.31.1。
+- **Linux（预览，未实机验证）**：新增 Linux x86_64 运行时 `libonnxruntime.so`，剪贴板
+  图片读图与内置 OCR 接入；全局热键/划词、本地朗读暂未接入，设置页如实禁用；
+  托盘初始化失败不再导致启动失败（日志记录后继续运行）；启动日志落到
+  `$XDG_STATE_HOME/Bead`（或 `~/.local/state/Bead`）。
+- **OCR 多语言与分包**：清单升级到 v2，资产分为「运行时 + 共享 det/cls + 语言包」。
+  语言包支持 `cjk`（中/英/日/繁）、`ko`、`latin`（德/法/西/葡/意/印尼/荷/土/越）、
+  `eslav`（俄/乌）、`arabic`、`thai`；旧的 `zh_en` 包保留给已安装用户。
+- 设置页可勾选语言包单独下载、单独删除；运行时与共享模型只下载一次。
+  卡片按语言选择识别包，没有对应包时回退系统 OCR（按 BCP-47 标签）。
+- 新增 PP-OCRv5 mobile 识别模型（内嵌字符字典），来源为 RapidOCR 的 ModelScope
+  固定版本 `v3.10.0`，逐文件 SHA256 校验；det/cls 继续沿用 v4 共享资产。
+
+### 修复
+
+- （内部）在线朗读源链（百度优先 / Google 冷却兜底、错误脱敏、ID3 拼接、缓存上限）
+  保留在 `bead-providers` 并有测试，但主程序不再装配；用户侧朗读只走本机语音包。
+>>>>>>> origin/main
 
 ## 0.3.4 - 2026-11-21
 

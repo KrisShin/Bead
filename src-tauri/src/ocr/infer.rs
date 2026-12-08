@@ -36,8 +36,16 @@ const INTER_THREADS: usize = 1;
 
 const DET_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 const CLS_NAME: &str = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
-const REC_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
+#[cfg(windows)]
 const RUNTIME_NAME: &str = "onnxruntime.dll";
+/// Intel Mac 的 onnxruntime 只发布到 1.23.2，与 Apple Silicon 的 1.31.1 不是同一份文件；
+/// 清单按 arch 分两层，本地文件名也必须分开，否则两平台会互相覆盖。
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const RUNTIME_NAME: &str = "libonnxruntime-x86_64.dylib";
+#[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
+const RUNTIME_NAME: &str = "libonnxruntime.dylib";
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const RUNTIME_NAME: &str = "libonnxruntime.so";
 
 /// 检测输入最长边；PP-OCRv4 的默认值。
 const DET_LIMIT: usize = 960;
@@ -66,15 +74,16 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// 从资产目录加载；`onnxruntime.dll` 必须是绝对路径且已下载校验。
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    /// 从资产目录加载指定语言包的 rec 模型；det / cls / 运行时为共享资产。
+    /// `rec_name` 由清单的 pack.files 决定，v5 模型已内嵌 `character` 字典。
+    pub fn load(dir: &Path, rec_name: &str) -> Result<Self, String> {
         let runtime = dir.join(RUNTIME_NAME);
         if !runtime.is_file() {
-            return Err("缺少 onnxruntime.dll".into());
+            return Err(format!("缺少 {RUNTIME_NAME}"));
         }
         let environment = environment(&runtime)?;
         let det = session(&environment, &dir.join(DET_NAME))?;
-        let rec = session(&environment, &dir.join(REC_NAME))?;
+        let rec = session(&environment, &dir.join(rec_name))?;
         let raw = rec
             .metadata()
             .map_err(|error| format!("读取识别模型元数据失败：{error}"))?
@@ -633,6 +642,39 @@ mod tests {
         assert_eq!(image.bgr, vec![4, 5, 6, 1, 2, 3]);
     }
 
+    /// 真模型自测：加载一个 v5 语言包，确认内嵌字符字典可用。
+    /// `BEAD_OCR_DIR` 需包含 det / cls / onnxruntime.dll 与 `BEAD_OCR_REC` 指定的 rec。
+    #[test]
+    #[ignore = "需要手动准备模型目录与语言包"]
+    fn a_v5_language_pack_loads_with_its_embedded_dictionary() {
+        let dir = std::env::var("BEAD_OCR_DIR").expect("BEAD_OCR_DIR");
+        let rec = std::env::var("BEAD_OCR_REC").expect("BEAD_OCR_REC");
+        let engine = Engine::load(Path::new(&dir), &rec).expect("加载语言包");
+        println!("rec={rec} dict={}", engine.dict.len());
+        assert!(engine.dict.len() > 500, "字符字典异常：{}", engine.dict.len());
+    }
+
+    /// 真模型自测：用指定语言包识别一张原始 BGR 图，打印文本供人工核对。
+    /// 适合验证 v5 模型的 CTC 字典映射是否与 v4 一致。
+    #[test]
+    #[ignore = "需要手动准备模型目录、语言包与 BGR 测试图"]
+    fn self_test_recognizes_an_image_with_a_language_pack() {
+        let dir = std::env::var("BEAD_OCR_DIR").expect("BEAD_OCR_DIR");
+        let rec = std::env::var("BEAD_OCR_REC").expect("BEAD_OCR_REC");
+        let fixture = std::env::var("BEAD_OCR_BGR").expect("BEAD_OCR_BGR");
+        let size = std::env::var("BEAD_OCR_BGR_SIZE").expect("BEAD_OCR_BGR_SIZE");
+        let (width, height) = size.split_once('x').expect("WxH");
+        let image = Image {
+            bgr: std::fs::read(fixture).expect("读取 BGR 图"),
+            width: width.parse().expect("width"),
+            height: height.parse().expect("height"),
+        };
+        let engine = Engine::load(Path::new(&dir), &rec).expect("加载引擎");
+        let text = engine.recognize(&image).expect("识别结果");
+        println!("=== {rec} 识别文本 ===\n{text}\n================");
+        assert!(!text.trim().is_empty());
+    }
+
     /// 真模型自测：需要手动把 4 个资产放到 `BEAD_OCR_DIR`，并给一张原始 BGR 图。
     ///
     /// 默认 `#[ignore]`，因为 CI 和日常 `cargo test` 不下载 35MB 资产；
@@ -650,7 +692,7 @@ mod tests {
             width: width.parse().expect("width"),
             height: height.parse().expect("height"),
         };
-        let engine = Engine::load(Path::new(&dir)).expect("加载引擎");
+        let engine = Engine::load(Path::new(&dir), "ch_PP-OCRv4_rec_infer.onnx").expect("加载引擎");
         let text = engine.recognize(&image).expect("识别结果");
         println!("=== 识别文本 ===\n{text}\n================");
         assert!(text.contains("Bead"));

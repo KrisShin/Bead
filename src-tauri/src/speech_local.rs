@@ -154,7 +154,7 @@ pub fn speak(
     Ok(LocalPlayback { child, text_path })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn write_text_file(text: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("bead-tts");
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建朗读缓存目录失败：{error}"))?;
@@ -207,12 +207,90 @@ pub fn rate_to_sapi(factor: f64) -> i32 {
     (((factor - 1.0) * 10.0).round() as i32).clamp(-10, 10)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn list_voices() -> Result<Vec<VoiceInfo>, String> {
+    let output = Command::new("say")
+        .args(["-v", "?"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("无法启动系统语音服务：{error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("系统语音服务返回错误：{}", stderr.trim()));
+    }
+    parse_say_voices(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `say -v ?` 每行形如 `Ting-Ting           zh_CN    # Mandarin (China mainland)`。
+/// 名字可能含空格，locale 是倒数第二个字段；`_` 转成 BCP-47 的 `-`。
+#[cfg(target_os = "macos")]
+fn parse_say_voices(body: &str) -> Result<Vec<VoiceInfo>, String> {
+    let mut voices = Vec::new();
+    for line in body.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let locale = parts.pop().unwrap_or_default();
+        let name = parts.join(" ");
+        if name.is_empty() || !(locale.contains('_') || locale.contains('-')) {
+            continue;
+        }
+        voices.push(VoiceInfo {
+            id: name,
+            culture: locale.replace('_', "-"),
+            enabled: true,
+        });
+    }
+    Ok(voices)
+}
+
+#[cfg(target_os = "macos")]
+pub fn speak(
+    text: &str,
+    voice: &VoiceInfo,
+    rate: i32,
+    _volume: u8,
+) -> Result<LocalPlayback, String> {
+    let text_path = write_text_file(text)?;
+    let words_per_minute = rate_to_words_per_minute(rate).to_string();
+    let child = Command::new("say")
+        .args([
+            "-v",
+            voice.id.as_str(),
+            "-r",
+            words_per_minute.as_str(),
+            "-f",
+        ])
+        .arg(&text_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&text_path);
+            format!("启动系统语音失败：{error}")
+        })?;
+    Ok(LocalPlayback { child, text_path })
+}
+
+/// SAPI 的 -10..10 映射到 `say` 的每分钟词数；1 倍速（0）≈ 175 wpm。
+#[cfg(target_os = "macos")]
+pub fn rate_to_words_per_minute(rate: i32) -> u32 {
+    (175 + rate.clamp(-10, 10) * 12).clamp(80, 400) as u32
+}
+
+/// 其他平台暂未接入本地朗读。
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn list_voices() -> Result<Vec<VoiceInfo>, String> {
     Err("当前平台暂未接入本地朗读".into())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn speak(
     _text: &str,
     _voice: &VoiceInfo,
@@ -220,6 +298,28 @@ pub fn speak(
     _volume: u8,
 ) -> Result<LocalPlayback, String> {
     Err("当前平台暂未接入本地朗读".into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    #[test]
+    fn say_voice_list_parses_names_and_locales() {
+        let body = "Ting-Ting           zh_CN    # Mandarin (China mainland)\n\
+                    Samantha            en_US    # Hello, my name is Samantha.\n";
+        let voices = parse_say_voices(body).unwrap();
+        assert_eq!(voices[0].id, "Ting-Ting");
+        assert_eq!(voices[0].culture, "zh-CN");
+        assert_eq!(voices[1].culture, "en-US");
+    }
+
+    #[test]
+    fn sapi_steps_map_to_words_per_minute() {
+        assert_eq!(rate_to_words_per_minute(0), 175);
+        assert_eq!(rate_to_words_per_minute(10), 295);
+        assert_eq!(rate_to_words_per_minute(-10), 80);
+    }
 }
 
 #[cfg(all(test, windows))]

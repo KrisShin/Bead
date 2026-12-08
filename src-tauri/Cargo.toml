@@ -1,6 +1,6 @@
 [package]
 name = "bead"
-version = "0.3.5"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -15,11 +15,17 @@ tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-ico"]
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+# 打开系统浏览器：官方插件，Windows/macOS/Linux 统一用系统 shell，避免手写
+# ShellExecute/cmd。MIT OR Apache-2.0，体积小，仅 Rust 侧调用。
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 内置 PP-OCRv4 推理：ort 走 load-dynamic，只在真正识别时从用户数据目录按绝对路径
-# 加载 onnxruntime.dll，运行时绝不进安装包（安装包体积不变）。MIT OR Apache-2.0。
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
+# 加载 onnxruntime，运行时绝不进安装包（安装包体积不变）。MIT OR Apache-2.0。
+# api 定在 23 而不是最新：Intel Mac 的 onnxruntime 只发布到 1.23.2（1.24 起只有 arm64），
+# 而 ort 的运行时版本检查要求「≥ 编译时的 api」。推理链路只用到 1.17 就有的 Session/Value，
+# 降到 23 不损失功能；1.31 运行时可向下兼容更低的 api 请求。
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-23"] }
 # 模型下载与校验：与 bead-providers 同版本（Cargo.lock 已锁定），不新增编译单元。
 ureq = { version = "2", features = ["gzip"] }
 sha2 = "0.10"

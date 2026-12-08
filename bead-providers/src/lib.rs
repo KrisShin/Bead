@@ -11,10 +11,12 @@
 
 pub mod aliyun;
 pub mod baidu;
+pub mod baidu_tts;
 pub mod deepl;
 pub mod github;
 pub mod google_tts;
 pub mod mymemory;
+pub mod online_tts;
 pub mod openai;
 pub mod settings;
 pub mod signing;
@@ -23,7 +25,9 @@ pub mod transport;
 pub mod volc;
 pub mod youdao;
 
+pub use baidu_tts::BaiduTts;
+pub use google_tts::{ByteTransport, GoogleTts, UreqByteTransport};
+pub use online_tts::OnlineTtsChain;
 pub use settings::{build_translator, list_models, openai_preset, Engine, ProviderConfig};
 pub use github::GitHubReleaseFetcher;
-pub use google_tts::{ByteTransport, GoogleTts, UreqByteTransport};
 pub use transport::{HttpMethod, HttpRequest, HttpResponse, Transport, UreqTransport};

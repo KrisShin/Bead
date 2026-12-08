@@ -26,10 +26,15 @@ mod selection_clipboard;
 mod selection_watch;
 #[cfg(windows)]
 mod uia;
+// macOS 快捷键取词：Carbon 全局热键 + Accessibility 读选区 + Cmd+C 兜底。
+// 自动选区图标仍未实现，设置页如实把「图标」能力标为不可用。
+#[cfg(target_os = "macos")]
+mod selection_macos;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(windows)]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,8 +42,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bead_core::{
     check_for_update, choose_voice, complete_translations, ApplyOutcome, ChainConfig, Clock,
     CommitOutcome, HeuristicDetector, HoverAction, HoverEvent, HoverState, HoverStateMachine, Lang,
-    LanguagePool, OnlineTts, ProviderChain, SensitiveFilter, SensitiveVerdict, SlotStatus,
-    SpeechError, SpeechManager, SpeechProfile, SyncCoordinator, SyncPlan, UpdateStatus, VoiceInfo,
+    LanguagePool, ProviderChain, SensitiveFilter, SensitiveVerdict, SlotStatus,
+    SyncCoordinator, SyncPlan, UpdateStatus, VoiceInfo,
 };
 use bead_providers::{build_translator, list_models, Engine, GitHubReleaseFetcher, ProviderConfig, UreqTransport};
 use serde::Serialize;
@@ -126,6 +131,10 @@ impl Drop for HotkeyHandle {
     }
 }
 
+/// macOS 的句柄由 selection_macos 提供；AppState 里的槽位两平台共用。
+#[cfg(target_os = "macos")]
+type HotkeyHandle = selection_macos::HotkeyHandle;
+
 #[cfg(windows)]
 const HOTKEY_ID: u32 = 1;
 
@@ -200,7 +209,7 @@ fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<Hotk
                     // 热键是 OCR 的两个入口之一：剪贴板里有截图就先 OCR，没有图才走原有取词路径。
                     // 有图时不回落到划词：划词会模拟 Ctrl+C 覆盖掉用户刚截的图。
                     // OCR 本身耗时，丢到工作线程，不堵热键消息循环。
-                    if clipboard_ocr::clipboard_has_image() {
+                    if clipboard_ocr::clipboard_has_image(&app) {
                         let app_for_hotkey = app.clone();
                         std::thread::spawn(move || {
                             let Some(text) = recognize_clipboard_text(&app_for_hotkey, None) else {
@@ -232,11 +241,40 @@ fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<Hotk
     }
 }
 
+/// macOS 热键：Carbon `RegisterEventHotKey` 只在主线程注册；回调里立刻转后台线程，
+/// 避免 AX 读取与翻译准备阻塞应用事件循环。
+#[cfg(target_os = "macos")]
+fn start_hotkey(app: tauri::AppHandle, hotkey: bead_core::Hotkey) -> Result<HotkeyHandle, String> {
+    let on_press = Arc::new(move || {
+        let app = app.clone();
+        std::thread::spawn(move || handle_hotkey_press(app));
+    });
+    selection_macos::start(&hotkey, on_press)
+}
+
+/// 热键按下后的动作与 Windows 保持一致：剪贴板有图先 OCR，否则取选区。
+#[cfg(target_os = "macos")]
+fn handle_hotkey_press(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let selection_enabled = state
+        .settings
+        .lock()
+        .expect("settings poisoned")
+        .selection_enabled;
+    if clipboard_ocr::clipboard_has_image(&app) {
+        if let Some(text) = recognize_clipboard_text(&app, None) {
+            apply_ocr_text(&app, &text, true);
+        }
+    } else if selection_enabled {
+        capture_and_translate(&app);
+    }
+}
+
 /// 应用热键文本：先停旧线程（反注册旧键），再解析并注册新键。
 ///
 /// 解析失败时保留当前可用热键，只把错误写进状态供设置页提示；
 /// 注册失败（例如 1409 已被占用）同样如实上报，绝不静默。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn apply_hotkey(app: &tauri::AppHandle, spec: &str) -> Option<String> {
     let state = app.state::<AppState>();
     let parsed = match bead_core::parse_hotkey(spec) {
@@ -328,13 +366,72 @@ return;
     let _ = app.emit("state", view);
 }
 
+/// macOS 取词：优先 AX 读取选区（不碰剪贴板），目标控件不暴露 AX 文本时
+/// 才模拟 Cmd+C 并恢复原剪贴板。后续落卡、过滤与焦点移交与 Windows 同一套规则。
+#[cfg(target_os = "macos")]
+fn capture_and_translate(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let mut text = selection_macos::selected_text().unwrap_or_default();
+    if text.trim().is_empty() {
+        let old_clipboard = app.clipboard().read_text().ok();
+        if !selection_macos::copy_selection_via_shortcut() {
+            // 没有辅助功能权限：AX 与模拟按键都会被系统拒绝，直接结束，不留下半个按键。
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        text = app.clipboard().read_text().unwrap_or_default();
+        if let Some(old) = &old_clipboard {
+            let _ = app.clipboard().write_text(old.clone());
+        }
+    }
+    if text.trim().is_empty() {
+        return;
+    }
+    // 锁定/编辑态不冲突：跳过，不覆盖用户正在编辑的内容。
+    match state.hover.lock().expect("hover state poisoned").state() {
+        HoverState::Expanded { locked: true, .. } | HoverState::Expanded { editing: true, .. } => {
+            return;
+        }
+        _ => {}
+    }
+    if let SensitiveVerdict::Skipped(_reason) = SensitiveFilter::classify(&text) {
+        return;
+    }
+    state
+        .hover
+        .lock()
+        .expect("hover state poisoned")
+        .transition(HoverEvent::SelectionCaptured);
+    // 取词完成后才移交焦点：提前激活会丢掉源应用的选区。
+    focus_main_panel(app);
+    let engine = engine_fingerprint(
+        &state.provider_config.lock().expect("provider config poisoned"),
+    );
+    let outcome = {
+        let mut coordinator = state.coordinator.lock().expect("coordinator poisoned");
+        coordinator.accept_clipboard_with_cache(&text, false, &engine)
+    };
+    match outcome {
+        Some(CommitOutcome::Translate(plan)) => {
+            resolve_translation_with_history(app, state.inner(), plan, engine)
+        }
+        Some(CommitOutcome::Cached { .. }) => {
+            state.translation_epoch.fetch_add(1, Ordering::SeqCst);
+            touch_history_for_current(state.inner(), &engine);
+        }
+        None => {}
+    }
+    let view = snapshot(state.inner());
+    let _ = app.emit("state", view);
+}
+
 /// 剪贴板截图 OCR 的落卡入口：识别出的文本直接复用 `accept_clipboard_with_cache`
 /// 的语种检测与落卡规则（识别到池外语言同样不粘贴），不另写一套判断。
 ///
 /// `from_hotkey` 为真时沿用划词路径的「自动展开 + 移交焦点」；
 /// 面板主动打开路径要求仍处于展开态才落卡——OCR 完成前用户若已收起面板，
 /// 结果直接丢弃，不把面板重新弹出来。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
     if text.trim().is_empty() {
         return;
@@ -359,7 +456,11 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
             .lock()
             .expect("hover state poisoned")
             .transition(HoverEvent::SelectionCaptured);
+        #[cfg(windows)]
         record_focus_return(app, state.inner());
+        // macOS 没有「还给原应用」的 Win32 句柄，但同样需要把真实焦点交给面板，
+        // 否则面板会在 leave_grace 后按失焦收起。
+        #[cfg(any(windows, target_os = "macos"))]
         focus_main_panel(app);
     }
     let engine = engine_fingerprint(
@@ -385,7 +486,7 @@ fn apply_ocr_text(app: &tauri::AppHandle, text: &str, from_hotkey: bool) {
 
 /// 面板主动打开时读不到文本：转到剪贴板截图 OCR。独立线程执行，
 /// 展开动画与 UI 不被识别耗时拖住；任何失败都静默结束。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn spawn_panel_ocr(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Some(text) = recognize_clipboard_text(&app, None) else {
@@ -666,17 +767,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// 在线 TTS：Google translate_tts（无 key）。只在「该语言没有本地音色」且用户允许
-/// 在线兜底时才调用；有本地音色时绝不把文本发往网络。
-struct GoogleTtsOnline {
-    transport: bead_providers::UreqByteTransport,
-}
-
-impl OnlineTts for GoogleTtsOnline {
-    fn fetch(&self, language: &Lang, text: &str) -> Result<Vec<u8>, SpeechError> {
-        bead_providers::GoogleTts::fetch(&self.transport, language, text)
-    }
-}
+/// 在线 TTS 源链：百度优先（zh/en/ja/ko），Google 兜底其余语言。
+/// 只在「该语言没有本地音色」时才调用；有本地音色时绝不把文本发往网络。
 
 /// 一次朗读请求的结果。`kind`：local = 本地引擎已开口；file = 前端用 `<audio>` 播；
 /// error / unavailable / cancelled = 明确失败或已被新请求取代，前端据此出轻提示。
@@ -712,7 +804,7 @@ struct SpeechCapabilityView {
 #[derive(Serialize, Clone)]
 struct SpeechCapabilitiesView {
     languages: Vec<SpeechCapabilityView>,
-    /// 枚举系统语音失败时如实回传；此时「本地/在线」判断只能标成未知或在线。
+    /// 枚举系统语音失败时如实回传；此时无法确认哪些语言有本地音色。
     voice_error: Option<String>,
 }
 
@@ -742,17 +834,19 @@ struct ActiveSpeech {
 
 /// 全进程唯一的朗读控制器。文档/翻译同步链完全不知道它存在：
 /// 只读一次卡片文本，之后所有状态都在这里，不写回 `Document`、不递增翻译代次、
-/// 不参与面板动画。`latest-wins` 由 ticket 保证；晚到的在线结果按 ticket 丢弃。
+/// 不参与面板动画。`latest-wins` 由 ticket 保证。
+///
+/// 2026-12-04 起只使用系统本地语音：没有音色的语言不显示朗读按钮，
+/// 也不再回退到在线 TTS。
 struct SpeechService {
     ticket: AtomicU64,
     active: Mutex<Option<ActiveSpeech>>,
     voices: Mutex<VoiceCache>,
     status: Mutex<SpeechView>,
-    manager: SpeechManager<GoogleTtsOnline>,
 }
 
 impl SpeechService {
-    fn new(manager: SpeechManager<GoogleTtsOnline>) -> Self {
+    fn new() -> Self {
         Self {
             ticket: AtomicU64::new(0),
             active: Mutex::new(None),
@@ -761,7 +855,6 @@ impl SpeechService {
                 phase: "idle".into(),
                 ..Default::default()
             }),
-            manager,
         }
     }
 
@@ -1035,7 +1128,7 @@ struct AppState {
     /// 键盘选区兜底（固定开启，随划词开关启停）：监听线程据此注册键盘设备与事件钩子。
     keyboard_fallback: Arc<AtomicBool>,
     /// 划词热键线程句柄；改键与退出时先反注册旧键再结束线程。
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hotkey: Mutex<Option<HotkeyHandle>>,
     /// 热键注册失败/文本无效的明确提示；设置页据此展示原因（不静默降级）。
     hotkey_error: Mutex<Option<String>>,
@@ -1081,6 +1174,8 @@ struct ProviderView {
 #[derive(Serialize, Clone)]
 struct SettingsView {
     auto_read_clipboard: bool,
+    /// 界面语言偏好：`auto` / `zh` / `en`；auto 由前端按系统语言解析。
+    ui_language: String,
     hover_delay_ms: u64,
     /// 前端据此排 grace tick；必须从 Rust 读，写死常量会让自定义延迟永远不生效。
     leave_grace_ms: u64,
@@ -1089,6 +1184,10 @@ struct SettingsView {
     /// 划词图标是否随划词开关生效（Windows 且图标窗口可用）。
     /// 图标显示不再是独立开关：前端只拿它决定是否给出能力提示。
     selection_anchor_supported: bool,
+    /// 快捷键取词是否可用：Windows 与 macOS 已接入；Linux 尚未注册全局热键。
+    selection_hotkey_supported: bool,
+    /// macOS 辅助功能权限是否已授予；其他平台恒为 true（不参与 UI 判断）。
+    selection_accessibility_granted: bool,
     /// 热键注册失败或文本无效的明确原因；为空表示当前热键可用。
     selection_hotkey_error: Option<String>,
     /// 选区链路能力失败（图标窗口 / 监听线程）的提示；为空表示无异常。
@@ -1098,14 +1197,29 @@ struct SettingsView {
     ocr_engine: String,
     /// 实际生效的引擎：选择 bundled 但未安装 / 加载失败时为 `system`。
     ocr_effective_engine: String,
-    /// 当前平台是否支持内置引擎（只有 Windows 实现了剪贴板取图）。
+    /// 当前平台是否支持内置引擎（Windows 已实现剪贴板取图）。
     ocr_bundled_supported: bool,
     ocr_installed: bool,
     ocr_version: String,
+    /// 默认安装（运行时 + 共享 + 默认语言包）的体积。
     ocr_total_size: u64,
+    /// 运行时 + 共享模型的体积。
+    ocr_runtime_size: u64,
+    ocr_runtime_installed: bool,
+    /// 语言包列表与安装状态。
+    ocr_packs: Vec<OcrPackView>,
     ocr_busy: bool,
     /// 安装/加载失败原因：只在设置页内联显示，不弹提示。
     ocr_error: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct OcrPackView {
+    id: String,
+    name: String,
+    languages: Vec<String>,
+    installed: bool,
+    size: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -1179,12 +1293,24 @@ fn snapshot(state: &AppState) -> StateView {
         },
         settings: SettingsView {
             auto_read_clipboard: settings.auto_read_clipboard,
+            ui_language: settings.ui_language.clone(),
             hover_delay_ms: settings.hover_delay_ms,
             leave_grace_ms: settings.leave_grace_ms,
             selection_enabled: settings.selection_enabled,
             selection_hotkey: settings.selection_hotkey.clone(),
             selection_anchor_supported: cfg!(windows)
                 && state.anchor_ready.load(Ordering::SeqCst),
+            selection_hotkey_supported: cfg!(any(windows, target_os = "macos")),
+            selection_accessibility_granted: {
+                #[cfg(target_os = "macos")]
+                {
+                    selection_macos::is_trusted()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    true
+                }
+            },
             selection_hotkey_error: state
                 .hotkey_error
                 .lock()
@@ -1195,10 +1321,24 @@ fn snapshot(state: &AppState) -> StateView {
             autostart_enabled: settings.autostart_enabled,
             ocr_engine: settings.ocr_engine.clone(),
             ocr_effective_engine: effective_ocr_engine(state, &settings),
-            ocr_bundled_supported: cfg!(windows),
+            ocr_bundled_supported: state.ocr.platform_supported(),
             ocr_installed: state.ocr.installed(),
             ocr_version: state.ocr.version(),
             ocr_total_size: state.ocr.total_size(),
+            ocr_runtime_size: state.ocr.runtime_size(),
+            ocr_runtime_installed: state.ocr.runtime_installed(),
+            ocr_packs: state
+                .ocr
+                .pack_status()
+                .into_iter()
+                .map(|pack| OcrPackView {
+                    id: pack.id,
+                    name: pack.name,
+                    languages: pack.languages,
+                    installed: pack.installed,
+                    size: pack.size,
+                })
+                .collect(),
             ocr_busy: state.ocr.busy(),
             ocr_error: state.ocr.last_error(),
         },
@@ -1209,7 +1349,7 @@ fn snapshot(state: &AppState) -> StateView {
 /// 实际生效的 OCR 引擎：只有「选了内置 + 已安装 + 平台支持」才真正用内置，
 /// 其余情况都会落到系统 OCR，设置页展示的是这个值而不是用户选择。
 fn effective_ocr_engine(state: &AppState, settings: &settings::AppSettings) -> String {
-    if settings.ocr_engine == ocr::ENGINE_BUNDLED && cfg!(windows) && state.ocr.installed() {
+    if settings.ocr_engine == ocr::ENGINE_BUNDLED && state.ocr.platform_supported() && state.ocr.installed() {
         ocr::ENGINE_BUNDLED.into()
     } else {
         ocr::ENGINE_SYSTEM.into()
@@ -1243,9 +1383,9 @@ impl From<ocr::download::Progress> for OcrProgressView {
 }
 
 /// OCR 统一入口：先试内置引擎，未安装 / 加载失败 / 识别失败都静默回退系统 OCR。
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) -> Option<String> {
-    let bitmap = clipboard_ocr::clipboard_bitmap()?;
+    let bitmap = clipboard_ocr::clipboard_bitmap(app)?;
     let state = app.state::<AppState>();
     let use_bundled = state
         .settings
@@ -1269,6 +1409,12 @@ fn recognize_clipboard_text(app: &tauri::AppHandle, language_tag: Option<&str>) 
         }
     }
     clipboard_ocr::recognize_bitmap_system(&bitmap, language_tag)
+}
+
+/// 其他平台尚未接入剪贴板取图；保持命令可编译，返回空由前端走内联状态。
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn recognize_clipboard_text(_app: &tauri::AppHandle, _language_tag: Option<&str>) -> Option<String> {
+    None
 }
 
 /// 展开会话的历史回填门闩：展开态置真，离开面板（收起 / 胶囊 / 待展开）即复位。
@@ -1326,18 +1472,19 @@ fn run_update_check() {
 }
 }
 
+/// 用系统默认浏览器打开一个固定 URL。只接受调用方写死的白名单地址，
+/// 不接受前端传入的任意字符串，避免把悬浮窗变成任意 URL 跳板。
+fn open_external(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| format!("打开链接失败：{error}"))
+}
+
 /// 前往下载：只打开浏览器跳 Release 页，绝不下载/替换自身（产品红线）。
 #[tauri::command]
 fn open_release_page(app: tauri::AppHandle) {
-    let url = "https://github.com/KrisShin/Bead/releases/latest";
-    let _ = match std::env::consts::OS {
-        "windows" => std::process::Command::new("cmd")
-            .args(["/c", "start", "", url])
-            .spawn(),
-        "macos" => std::process::Command::new("open").arg(url).spawn(),
-        _ => std::process::Command::new("xdg-open").arg(url).spawn(),
-    };
-    let _ = app;
+    let _ = open_external(&app, "https://github.com/KrisShin/Bead/releases/latest");
 }
 
 /// 朗读一张卡：本地有音色就本机发声；只有缺音色且允许在线兜底时才联网。
@@ -1368,6 +1515,8 @@ async fn speak_text(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
 const SPEECH_RATE: f64 = 1.0;
 /// 朗读音量固定 100%，音量大头交给系统音量；设置页已移除调整项。
 const SPEECH_VOLUME: u8 = 100;
+/// 没有本地语音包时的统一提示；按钮在前端已隐藏，这里只兜底旧入口。
+const NO_LOCAL_VOICE: &str = "该语言没有安装本地语音包";
 
 /// 朗读的实际执行路径。空文本在 `begin` 之前返回，避免无意义地抢占正在播放的卡片。
 async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakResult {
@@ -1459,84 +1608,21 @@ async fn run_speech(text: String, lang: String, app: tauri::AppHandle) -> SpeakR
             }
         }
         None => {
-            {
-                let state = app.state::<AppState>();
-                state.speech.resolving(&app, ticket, &lang);
-            }
-            let profile = SpeechProfile::online(speech_local::rate_to_sapi(rate));
-            let handle = app.clone();
-            let request_lang = lang.clone();
-            let request_text = text.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                let state = handle.state::<AppState>();
-                state
-                    .speech
-                    .manager
-                    .request(&Lang::new(&request_lang), &request_text, &profile)
-            })
-            .await;
-
+            // 只使用本机语音包：没有音色就不朗读，也不再把文本发往在线服务。
+            // 前端已隐藏这类卡片的朗读按钮；这里兜底处理键盘/旧入口。
             let state = app.state::<AppState>();
-            match result {
-                Ok(Ok(path)) => {
-                    if !state.speech.is_current(ticket) {
-                        return speak_error_result(
-                            ticket,
-                            &lang,
-                            "google",
-                            "cancelled",
-                            String::new(),
-                            Some("superseded"),
-                        );
-                    }
-                    state.speech.playing(&app, ticket, &lang, "google");
-                    SpeakResult {
-                        kind: "file".into(),
-                        ticket,
-                        lang,
-                        backend: "google".into(),
-                        url: path.to_string_lossy().to_string(),
-                        error: None,
-                        reason: None,
-                    }
-                }
-                Ok(Err(error)) => {
-                    let message = speech_error_message(&error);
-                    state
-                        .speech
-                        .fail(&app, ticket, &lang, "google", message.clone());
-                    speak_error_result(
-                        ticket,
-                        &lang,
-                        "google",
-                        "error",
-                        message,
-                        Some("online_failed"),
-                    )
-                }
-                Err(error) => {
-                    let message = format!("在线朗读任务失败：{error}");
-                    state
-                        .speech
-                        .fail(&app, ticket, &lang, "google", message.clone());
-                    speak_error_result(
-                        ticket,
-                        &lang,
-                        "google",
-                        "error",
-                        message,
-                        Some("online_failed"),
-                    )
-                }
-            }
+            state
+                .speech
+                .fail(&app, ticket, &lang, "none", NO_LOCAL_VOICE.into());
+            speak_error_result(
+                ticket,
+                &lang,
+                "none",
+                "unavailable",
+                NO_LOCAL_VOICE.into(),
+                Some("no_local_voice"),
+            )
         }
-    }
-}
-
-fn speech_error_message(error: &SpeechError) -> String {
-    match error {
-        SpeechError::OnlineFailed(message) => format!("在线朗读失败：{message}"),
-        SpeechError::OfflineFailed(message) => format!("本机朗读失败：{message}"),
     }
 }
 
@@ -1624,12 +1710,12 @@ async fn speech_capabilities(app: tauri::AppHandle) -> SpeechCapabilitiesView {
                     reason: Some(format!("本机音色：{}", voice.id)),
                 }
             } else {
-                // 缺音色时固定在线兜底（设置页已移除该开关）。
+                // 只使用本机语音包：没有音色的语言不显示朗读按钮，也不走在线朗读。
                 SpeechCapabilityView {
                     lang,
-                    enabled: true,
-                    backend: "online".into(),
-                    reason: Some("未安装该语言语音，将使用在线朗读（文本会发送到在线服务）".into()),
+                    enabled: false,
+                    backend: "none".into(),
+                    reason: Some(NO_LOCAL_VOICE.into()),
                 }
             }
         })
@@ -2573,7 +2659,7 @@ fn consume(actions: Vec<HoverAction>, app: &tauri::AppHandle, state: &AppState, 
                 let Some(text) = text else {
                     // 剪贴板没有文本时不静默结束：用户可能刚用截图工具把图放进了剪贴板，
                     // 转到系统 OCR 再试一次（只读剪贴板，不截图）。
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     spawn_panel_ocr(app.clone());
                     continue;
                 };
@@ -2923,17 +3009,36 @@ fn commit_edit(
     snapshot(state.inner())
 }
 
-/// 卡片内粘贴图片的 OCR：只按卡片语言建引擎（中文 → zh-Hans，英文 → en-US），
+/// 卡片语言 → 系统 OCR 的 BCP-47 标签。内置包没覆盖该语言时回退系统 OCR。
+fn system_ocr_tag(lang: &str) -> Option<&'static str> {
+    match lang {
+        "zh" => Some("zh-Hans"),
+        "en" => Some("en-US"),
+        "ja" => Some("ja-JP"),
+        "ko" => Some("ko-KR"),
+        "fr" => Some("fr-FR"),
+        "de" => Some("de-DE"),
+        "es" => Some("es-ES"),
+        "ru" => Some("ru-RU"),
+        "pt" => Some("pt-BR"),
+        "it" => Some("it-IT"),
+        "ar" => Some("ar-SA"),
+        "th" => Some("th-TH"),
+        "vi" => Some("vi-VN"),
+        "id" => Some("id-ID"),
+        "nl" => Some("nl-NL"),
+        "tr" => Some("tr-TR"),
+        _ => None,
+    }
+}
+
+/// 卡片内粘贴图片的 OCR：按卡片语言选择内置语言包；没有对应包时回退系统 OCR。
 /// 不遍历可用语言、不碰文档；文本回前端后由前端走 `commit_edit` 落成该卡权威源。
 /// 独立线程执行，避免 OCR 耗时堵住 IPC 线程。
 #[tauri::command(rename_all = "snake_case")]
 async fn ocr_clipboard_image_for_lang(app: tauri::AppHandle, lang: String) -> Option<String> {
-    let language_tag = match lang.as_str() {
-        "zh" => "zh-Hans",
-        "en" => "en-US",
-        _ => return None,
-    };
-    tauri::async_runtime::spawn_blocking(move || recognize_clipboard_text(&app, Some(language_tag)))
+    let language_tag = system_ocr_tag(&lang);
+    tauri::async_runtime::spawn_blocking(move || recognize_clipboard_text(&app, language_tag))
         .await
         .ok()
         .flatten()
@@ -2953,23 +3058,36 @@ fn set_ocr_engine(engine: String, state: tauri::State<'_, AppState>) -> StateVie
     snapshot(state.inner())
 }
 
-/// 安装内置 OCR：后台线程下载 + 逐文件校验，进度通过 `ocr-progress` 事件回传。
+/// 安装内置 OCR：只下载运行时 + 共享模型 + `packs` 选中的语言包。
+/// 后台线程下载 + 逐文件校验，进度通过 `ocr-progress` 事件回传。
 /// 重复点击直接返回当前状态；失败原因只写进设置页内联状态，不弹提示。
 #[tauri::command]
-fn ocr_install(app: tauri::AppHandle) -> StateView {
+fn ocr_install(app: tauri::AppHandle, packs: Vec<String>) -> StateView {
     if app.state::<AppState>().ocr.busy() {
         return snapshot(app.state::<AppState>().inner());
     }
+    let packs = if packs.is_empty() {
+        vec!["cjk".to_string()]
+    } else {
+        packs
+    };
     let handle = app.clone();
     std::thread::spawn(move || {
         let state = handle.state::<AppState>();
         let emitter = handle.clone();
-        let _ = state.ocr.install_blocking(|progress| {
+        let _ = state.ocr.install_blocking(packs, |progress| {
             let _ = emitter.emit("ocr-progress", OcrProgressView::from(progress));
         });
         let _ = handle.emit("state", snapshot(state.inner()));
     });
     snapshot(app.state::<AppState>().inner())
+}
+
+/// 删除单个语言包；运行时、共享模型与其他包保留。
+#[tauri::command]
+fn ocr_remove_pack(pack: String, state: tauri::State<'_, AppState>) -> StateView {
+    state.ocr.remove_pack(&pack);
+    snapshot(state.inner())
 }
 
 /// 删除内置 OCR 资产：卸载引擎句柄、清空错误，回退系统 OCR。
@@ -3081,7 +3199,16 @@ fn check_updates(state: tauri::State<'_, AppState>) -> StateView {
     snapshot(state.inner())
 }
 
-/// 保存面板设置（自动读剪贴板、悬停延迟、划词开关、划词热键）并即时生效。
+/// 界面语言只接受三个值；未知值回落 auto，避免前端传入任意字符串。
+fn normalize_ui_language(value: &str) -> &'static str {
+    match value {
+        "zh" => "zh",
+        "en" => "en",
+        _ => "auto",
+    }
+}
+
+/// 保存面板设置（自动读剪贴板、悬停延迟、划词开关、划词热键、界面语言）并即时生效。
 /// 划词开关同时决定图标与选区监听的生命周期；朗读参数与更新检查已固定，不再入参。
 /// 延迟生效通过重建状态机完成，展开态会复位——该动作本身就来自展开的面板，代价可接受。
 #[tauri::command(rename_all = "snake_case")]
@@ -3091,6 +3218,7 @@ fn set_settings(
     hover_delay_ms: u64,
     selection_enabled: bool,
     selection_hotkey: Option<String>,
+    ui_language: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> StateView {
     let delay = hover_delay_ms.clamp(50, 2000);
@@ -3104,6 +3232,9 @@ fn set_settings(
         settings.auto_read_clipboard = auto_read_clipboard;
         settings.hover_delay_ms = delay;
         settings.selection_enabled = selection_enabled;
+        if let Some(language) = ui_language {
+            settings.ui_language = normalize_ui_language(&language).into();
+        }
         let grace = settings.leave_grace_ms;
         *state.hover.lock().expect("hover state poisoned") =
             HoverStateMachine::new(delay, grace);
@@ -3116,10 +3247,10 @@ fn set_settings(
                 .lock()
                 .expect("settings poisoned")
                 .selection_hotkey = spec.clone();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(&app, &spec);
         } else {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(&app, &spec);
         }
     }
@@ -3458,6 +3589,17 @@ fn toggle_selection(
         settings.selection_enabled
     };
     persist(state.inner());
+    #[cfg(target_os = "macos")]
+    {
+        // 打开划词却还没有辅助功能权限：明确引导到系统设置，而不是让热键静默失效。
+        // 只在用户主动开启时弹这一次，启动时不打扰。
+        if enabled && !selection_macos::is_trusted() {
+            let _ = open_external(
+                &app,
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            );
+        }
+    }
     apply_anchor_watcher(&app, cfg!(windows) && enabled);
     snapshot(state.inner())
 }
@@ -3549,6 +3691,7 @@ fn restore_focus(_app: &tauri::AppHandle, _state: &AppState) {}
 /// `focus_main_panel` 把焦点交给主面板，之后面板不再受「窗口失焦」收起逻辑影响。
 /// 文本可能是 UIA 快照，也可能来自 UIA 失败后的剪贴板兜底（兜底已在检测阶段
 /// 恢复剪贴板），**点击本身不读写剪贴板**。
+#[cfg(windows)]
 #[tauri::command]
 fn anchor_click(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Option<StateView> {
     #[cfg(windows)]
@@ -3646,6 +3789,15 @@ fn anchor_click(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Opt
     Some(view)
 }
 
+#[cfg(not(windows))]
+#[tauri::command]
+fn anchor_click(
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, AppState>,
+) -> Option<StateView> {
+    None
+}
+
 #[derive(Serialize, Default)]
 struct SelectionCountersView {
     gesture_candidates: u64,
@@ -3695,6 +3847,7 @@ fn hover_code(state: HoverState) -> &'static str {
 }
 
 /// 排障入口：连续触发划词后调用它，对照计数即可定位断点。
+#[cfg(windows)]
 #[tauri::command]
 fn selection_debug_state(
     app: tauri::AppHandle,
@@ -3774,6 +3927,27 @@ mod startup_log {
     use std::path::PathBuf;
 
     pub fn path() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Logs")
+                    .join("Bead")
+                    .join("startup.log");
+            }
+        }
+        // Linux 没有 LOCALAPPDATA；按 XDG 规范落到 state 目录，而不是落到 /tmp
+        // （tmp 清理后启动失败就彻底没有证据了）。
+        #[cfg(target_os = "linux")]
+        {
+            let base = std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state")));
+            if let Some(base) = base {
+                return base.join("Bead").join("startup.log");
+            }
+        }
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
@@ -3852,6 +4026,54 @@ const BOARD_WINDOW_WIDTH: f64 = 613.0;
 /// 在两种形态之间抖动半像素。窗口位置按 `x = 胶囊左缘 - 272` 换算，胶囊的屏幕矩形全程不动。
 const CAPSULE_LEFT_IN_PANEL: f64 = 272.0;
 
+/// 0.3.5 把 identifier 从 `dev.bead.app` 改为 `top.toputils.bead`，数据目录随之变化。
+/// 新目录还没有对应文件时继续使用旧目录，避免升级后设置、历史或 OCR 资产看起来“消失”。
+fn legacy_data_dir(new: &Path, markers: &[&str]) -> PathBuf {
+    let Some(legacy) = new.parent().map(|parent| parent.join("dev.bead.app")) else {
+        return new.to_path_buf();
+    };
+    let exists = |dir: &Path| markers.iter().any(|marker| dir.join(marker).exists());
+    if exists(&legacy) && !exists(new) {
+        legacy
+    } else {
+        new.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod storage_migration_tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bead-storage-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_legacy_identifier_directory_is_used_until_the_new_one_has_data() {
+        let root = temp_root("legacy");
+        let legacy = root.join("dev.bead.app");
+        let current = root.join("top.toputils.bead");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("settings.json"), "{}").unwrap();
+        assert_eq!(legacy_data_dir(&current, &["settings.json"]), legacy);
+
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("settings.json"), "{}").unwrap();
+        assert_eq!(legacy_data_dir(&current, &["settings.json"]), current);
+        fs::remove_dir_all(&root).ok();
+    }
+}
+
 fn main() {
     startup_log::reset(env!("CARGO_PKG_VERSION"));
     install_panic_log_hook();
@@ -3870,6 +4092,7 @@ fn main() {
         Err(message) => panic!("默认引擎装配失败：{message}"),
     }
     let built = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -3900,12 +4123,7 @@ fn main() {
             settings: Mutex::new(settings::AppSettings::default()),
             settings_dir: Mutex::new(None),
             history: Mutex::new(history::TranslationHistory::empty(history::DEFAULT_CAPACITY)),
-            speech: SpeechService::new(SpeechManager::new(
-                GoogleTtsOnline {
-                    transport: bead_providers::UreqByteTransport,
-                },
-                std::env::temp_dir().join("bead-tts"),
-            )),
+            speech: SpeechService::new(),
             ocr: ocr::Manager::default(),
             update_latest: Mutex::new(None),
             translation_epoch: AtomicU64::new(0),
@@ -3914,7 +4132,7 @@ fn main() {
             anchor_epoch: AtomicU64::new(0),
             anchor_ready: AtomicBool::new(false),
             keyboard_fallback: Arc::new(AtomicBool::new(false)),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hotkey: Mutex::new(None),
             hotkey_error: Mutex::new(None),
             #[cfg(windows)]
@@ -3943,6 +4161,7 @@ fn main() {
             ocr_clipboard_image_for_lang,
             set_ocr_engine,
             ocr_install,
+            ocr_remove_pack,
             ocr_remove,
             edit_start,
             edit_end,
@@ -3978,9 +4197,17 @@ fn main() {
             panel_frame
         ])
         .setup(move |app| {
+            // macOS 悬浮工具不占 Dock：Accessory 策略下只有托盘与悬浮窗。
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // 初始就是胶囊大小：先剥掉 Windows 非客户区边框，再定尺寸与位置并显示，
             // 避免大窗口与系统边框在默认位置闪一下。
             let window = app.get_webview_window("main").expect("main window exists");
+            #[cfg(target_os = "macos")]
+            {
+                // 切 Space / 全屏应用时悬浮窗仍可见；失败不阻塞启动。
+                let _ = window.set_visible_on_all_workspaces(true);
+            }
             strip_nc_frame(&window);
             if let Err(error) =
                 window.set_size(LogicalSize::new(CAPSULE_WINDOW_WIDTH, CAPSULE_WINDOW_HEIGHT))
@@ -3999,7 +4226,7 @@ fn main() {
                 startup_log::line(&format!("show_failed: {error}"));
             }
             log_startup_displays(&window, "startup");
-            // 预热系统语音列表：首次点朗读不必等 PowerShell 枚举；后续按 TTL 刷新。
+            // 预热系统语音列表：首次点朗读不必等系统枚举；后续按 TTL 刷新。
             let warm = app.handle().clone();
             std::thread::spawn(move || {
                 let state = warm.state::<AppState>();
@@ -4072,7 +4299,11 @@ fn main() {
 
             // 加载用户设置并应用：语言池、悬停延迟、引擎链（工单 05 持久化）。
             let state = app.state::<AppState>();
-            let dir = app.path().app_config_dir().ok();
+            let dir = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|new| legacy_data_dir(&new, &["settings.json", "history.json"]));
             if let Some(dir) = &dir {
                 let loaded = settings::load(dir);
                 let saved_anchor = loaded.capsule_anchor;
@@ -4101,7 +4332,8 @@ fn main() {
                 *state.settings_dir.lock().expect("settings dir poisoned") = Some(dir.clone());
                 // OCR 资产放应用数据目录（与 settings.json 同根、不同子目录）。
                 // 清单拉取放后台线程：启动路径不等网络，拿到远端清单后再刷新一次设置页。
-                if let Ok(data_dir) = app.path().app_data_dir() {
+                if let Ok(new_data_dir) = app.path().app_data_dir() {
+                    let data_dir = legacy_data_dir(&new_data_dir, &["ocr"]);
                     state.ocr.configure(&data_dir);
                 }
                 let ocr_handle = app.handle().clone();
@@ -4165,7 +4397,7 @@ fn main() {
                 let settings = state.settings.lock().expect("settings poisoned");
                 settings.selection_hotkey.clone()
             };
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             apply_hotkey(app.handle(), &hotkey_spec);
             // 选区图标与键盘兜底随划词开关启停：懒创建，不在启动时常驻第二个 WebView。
             #[cfg(windows)]
@@ -4189,7 +4421,12 @@ fn main() {
                 std::thread::spawn(run_update_check);
             }
             // 托盘：显隐胶囊 / 退出（工单 08）。
-            build_tray(app.handle())?;
+            //
+            // 托盘失败不能拖垮整个应用：Linux 上没有 appindicator 时 Tauri 会直接返回错误，
+            // 而胶囊窗口本身仍可操作。失败只记日志，不在 Windows 上改变行为。
+            if let Err(error) = build_tray(app.handle()) {
+                startup_log::line(&format!("tray_failed: {error}"));
+            }
             // Wayland 能力提示：定位/置顶受限是协议限制（立项调研已记录），明确告知不静默。
             #[cfg(target_os = "linux")]
             {
@@ -4243,9 +4480,14 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
     let mut tray = TrayIconBuilder::with_id("bead-tray")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("Bead · 悬停即译");
+        .tooltip("Bead · 悬停即译 · TopUtils");
     if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png")) {
         tray = tray.icon(icon);
+    }
+    // 菜单栏图标用模板模式，跟随系统深/浅色自动反色；彩色图标在 mac 菜单栏会很突兀。
+    #[cfg(target_os = "macos")]
+    {
+        tray = tray.icon_as_template(true);
     }
     tray.on_menu_event(|app, event| {
         let window = app.get_webview_window("main");

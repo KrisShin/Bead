@@ -1,37 +1,152 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "engine": {
-    "id": "ppocr-v4-mobile",
+    "id": "ppocr-v5-mobile",
     "runtime": "onnxruntime",
-    "runtime_version": "1.31.1"
+    "runtime_version": "1.23.2–1.31.1"
   },
-  "version": "1.0.0",
-  "tag": "ocr-v1.0.0",
-  "released_at": "2026-11-09T08:54:50Z",
-  "min_app_version": "0.1.0",
-  "bundles": [
+  "version": "2.1.0",
+  "tag": "ocr-v2.1.0",
+  "released_at": "2026-12-04T15:00:00Z",
+  "min_app_version": "0.4.0",
+  "runtime": [
+    {
+      "platform": "windows",
+      "arch": "x64",
+      "files": [
+        "onnxruntime.dll"
+      ],
+      "total_size": 19288888
+    },
+    {
+      "platform": "macos",
+      "arch": "arm64",
+      "files": [
+        "libonnxruntime.dylib"
+      ],
+      "total_size": 44797256
+    },
+    {
+      "platform": "macos",
+      "arch": "x86_64",
+      "files": [
+        "libonnxruntime-x86_64.dylib"
+      ],
+      "total_size": 30819512
+    },
+    {
+      "platform": "linux",
+      "arch": "x64",
+      "files": [
+        "libonnxruntime.so"
+      ],
+      "total_size": 29352200
+    }
+  ],
+  "shared": {
+    "files": [
+      "ch_PP-OCRv4_det_infer.onnx",
+      "ch_ppocr_mobile_v2.0_cls_infer.onnx"
+    ],
+    "total_size": 5331049
+  },
+  "packs": [
+    {
+      "id": "cjk",
+      "name": "中日英繁",
+      "languages": [
+        "zh",
+        "zh-Hant",
+        "en",
+        "ja"
+      ],
+      "files": [
+        "ch_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 16631306
+    },
     {
       "id": "zh_en",
+      "name": "中英（旧版）",
       "languages": [
         "zh",
         "en"
       ],
       "files": [
-        "ch_PP-OCRv4_det_infer.onnx",
-        "ch_PP-OCRv4_rec_infer.onnx",
-        "ch_ppocr_mobile_v2.0_cls_infer.onnx",
-        "onnxruntime.dll"
+        "ch_PP-OCRv4_rec_infer.onnx"
       ],
-      "total_size": 35477895
+      "total_size": 10857958
+    },
+    {
+      "id": "ko",
+      "name": "한국어",
+      "languages": [
+        "ko"
+      ],
+      "files": [
+        "korean_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 13488748
+    },
+    {
+      "id": "latin",
+      "name": "Latin",
+      "languages": [
+        "fr",
+        "de",
+        "es",
+        "pt",
+        "it",
+        "id",
+        "nl",
+        "tr",
+        "vi",
+        "en"
+      ],
+      "files": [
+        "latin_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 7904513
+    },
+    {
+      "id": "eslav",
+      "name": "Cyrillic",
+      "languages": [
+        "ru",
+        "uk"
+      ],
+      "files": [
+        "eslav_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 7911802
+    },
+    {
+      "id": "arabic",
+      "name": "العربية",
+      "languages": [
+        "ar"
+      ],
+      "files": [
+        "arabic_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 8023828
+    },
+    {
+      "id": "thai",
+      "name": "ไทย",
+      "languages": [
+        "th"
+      ],
+      "files": [
+        "th_PP-OCRv5_rec_mobile.onnx"
+      ],
+      "total_size": 7915294
     }
   ],
   "files": [
     {
       "name": "ch_PP-OCRv4_det_infer.onnx",
       "kind": "det",
-      "languages": [
-        "*"
-      ],
       "size": 4745517,
       "sha256": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
       "sources": [
@@ -41,26 +156,8 @@
       ]
     },
     {
-      "name": "ch_PP-OCRv4_rec_infer.onnx",
-      "kind": "rec",
-      "languages": [
-        "zh",
-        "en"
-      ],
-      "size": 10857958,
-      "sha256": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
-      "sources": [
-        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/ch_PP-OCRv4_rec_infer.onnx",
-        "https://gitee.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx",
-        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx"
-      ]
-    },
-    {
       "name": "ch_ppocr_mobile_v2.0_cls_infer.onnx",
       "kind": "cls",
-      "languages": [
-        "*"
-      ],
       "size": 585532,
       "sha256": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
       "sources": [
@@ -72,15 +169,110 @@
     {
       "name": "onnxruntime.dll",
       "kind": "runtime",
-      "languages": [
-        "*"
-      ],
       "size": 19288888,
       "sha256": "68d0d5f502be4509e2a16f932627a95137d748b2fae519027f80125c0b1f550b",
       "sources": [
         "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/onnxruntime.dll",
         "https://gitee.com/KrisShin/Bead/releases/download/ocr-v1.0.0/onnxruntime.dll",
         "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/onnxruntime.dll"
+      ]
+    },
+    {
+      "name": "ch_PP-OCRv4_rec_infer.onnx",
+      "kind": "rec",
+      "size": 10857958,
+      "sha256": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/ch_PP-OCRv4_rec_infer.onnx",
+        "https://gitee.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx",
+        "https://github.com/KrisShin/Bead/releases/download/ocr-v1.0.0/ch_PP-OCRv4_rec_infer.onnx"
+      ]
+    },
+    {
+      "name": "ch_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 16631306,
+      "sha256": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/ch_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "korean_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 13488748,
+      "sha256": "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/korean_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "latin_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 7904513,
+      "sha256": "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/latin_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/latin_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "eslav_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 7911802,
+      "sha256": "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/eslav_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/eslav_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "arabic_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 8023828,
+      "sha256": "c1192e632d0baa9146ae5b756a0e635e3dc63c1733737ebfd1629e87144e9295",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/arabic_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/arabic_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "th_PP-OCRv5_rec_mobile.onnx",
+      "kind": "rec",
+      "size": 7915294,
+      "sha256": "de541dd83161c241ff426f7ecfd602a0ba77d686cf3ab9a6c255ea82fd08006e",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/th_PP-OCRv5_rec_mobile.onnx",
+        "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/th_PP-OCRv5_rec_mobile.onnx"
+      ]
+    },
+    {
+      "name": "libonnxruntime.dylib",
+      "kind": "runtime",
+      "size": 44797256,
+      "sha256": "17500d6b1e37e70f43a2c57d94233a1bc29fbcb297be0a5f8c7c13184f3307ba",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/libonnxruntime.dylib"
+      ]
+    },
+    {
+      "name": "libonnxruntime-x86_64.dylib",
+      "kind": "runtime",
+      "size": 30819512,
+      "sha256": "41e7960eccef34f60ca21d091d37bc97d0e70a0b4ce902babf5f795a76e1af74",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/libonnxruntime-x86_64.dylib"
+      ]
+    },
+    {
+      "name": "libonnxruntime.so",
+      "kind": "runtime",
+      "size": 29352200,
+      "sha256": "fc44112fbe06d7d689c57e11d3862031f64711007e4ee020f8eed5185fd2c1d3",
+      "sources": [
+        "https://modelscope.cn/models/KrisShin/Bead-OCR/resolve/master/libonnxruntime.so"
       ]
     }
   ]
